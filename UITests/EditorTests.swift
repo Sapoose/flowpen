@@ -71,8 +71,7 @@ final class EditorTests: XCTestCase {
         let toolbar = element("toolbar")
         guard toolbar.waitForExistence(timeout: 5) else { return }
         if toolbar.frame.height > toolbar.frame.width {
-            element("toolbarGrabber").press(forDuration: 0.2,
-                                            thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)))
+            element("toolbarGrabber").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.2, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)))
             sleep(1)
         }
     }
@@ -184,15 +183,14 @@ final class EditorTests: XCTestCase {
     func test5_DockLeft() throws {
         let grabber = element("toolbarGrabber")
         XCTAssertTrue(grabber.waitForExistence(timeout: 3))
-        grabber.press(forDuration: 0.2, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.5)))
+        grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.2, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.5)))
         sleep(1)
         let toolbar = element("toolbar")
         XCTAssertTrue(toolbar.frame.height > toolbar.frame.width, "Toolbar should be vertical when docked left")
         XCTAssertLessThan(toolbar.frame.minX, 120)
         shot("28-dock-left")
         // Restore the default (top) dock for other runs.
-        element("toolbarGrabber").press(forDuration: 0.2,
-                                        thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)))
+        element("toolbarGrabber").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.2, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)))
         sleep(1)
     }
 }
