@@ -1,0 +1,10 @@
+.DS_Store
+*.xcodeproj/
+build/
+DerivedData/
+worker/node_modules/
+worker/.wrangler/
+Secrets.xcconfig
+*.p12
+*.p8
+*.mobileprovision

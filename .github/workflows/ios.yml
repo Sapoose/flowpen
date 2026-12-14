@@ -1,0 +1,184 @@
+name: iOS
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["worker/**", "docs/**", "*.md"]
+  workflow_dispatch:
+    inputs:
+      testflight:
+        description: "Archive and upload to TestFlight"
+        type: boolean
+        default: false
+      run_tests:
+        description: "Run UI tests"
+        type: boolean
+        default: true
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          XC=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$XC" ] && sudo xcode-select -s "$XC"
+          xcodebuild -version
+
+      - name: Generate project
+        env:
+          FLOWPEN_APP_KEY: ${{ secrets.FLOWPEN_APP_KEY }}
+        run: |
+          brew install xcodegen >/dev/null 2>&1 || brew install xcodegen
+          printf 'FLOWPEN_APP_KEY = %s\n' "$FLOWPEN_APP_KEY" > ci/Secrets.xcconfig
+          xcodegen generate
+
+      - name: Pick simulator
+        id: sim
+        run: |
+          xcrun simctl list devices available | grep -i ipad || true
+          NAME=$(xcrun simctl list devices available | grep -E "iPad Pro 13-inch|iPad Pro \(12.9|iPad Air 13" | head -1 | sed -E 's/^ +//; s/ \(.*//')
+          [ -z "$NAME" ] && NAME=$(xcrun simctl list devices available | grep -i ipad | head -1 | sed -E 's/^ +//; s/ \(.*//')
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "Using $NAME"
+
+      - name: Build and UI test
+        if: ${{ github.event_name == 'push' || inputs.run_tests }}
+        env:
+          FP_TEST_LIVE_AI: "1"
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project FlowPen.xcodeproj -scheme FlowPen \
+            -destination "platform=iOS Simulator,name=${{ steps.sim.outputs.name }}" \
+            -resultBundlePath build/tests.xcresult \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build-log.txt | grep -E "error:|warning: unre|Test Case|\*\* TEST|failed|passed" | grep -v "^$" | head -400
+
+      - name: Build only (no tests)
+        if: ${{ github.event_name != 'push' && !inputs.run_tests }}
+        run: |
+          set -o pipefail
+          xcodebuild build -project FlowPen.xcodeproj -scheme FlowPen \
+            -destination "platform=iOS Simulator,name=${{ steps.sim.outputs.name }}" \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build-log.txt | grep -E "error:|\*\* BUILD" | head -200
+
+      - name: Export screenshots
+        if: always()
+        run: |
+          mkdir -p build/shots
+          if [ -d build/tests.xcresult ]; then
+            xcrun xcresulttool export attachments --path build/tests.xcresult --output-path build/shots || true
+          fi
+          grep -E "error:" build-log.txt | sort -u | head -100 > build/errors.txt || true
+          ls build/shots | head -100
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results
+          path: |
+            build/shots
+            build/errors.txt
+            build-log.txt
+          retention-days: 5
+
+  testflight:
+    needs: build-test
+    if: ${{ inputs.testflight || contains(github.event.head_commit.message, '[testflight]') }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          XC=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$XC" ] && sudo xcode-select -s "$XC"
+          xcodebuild -version
+
+      - name: Install signing assets
+        env:
+          P12: ${{ secrets.DIST_P12_BASE64 }}
+          P12_PASS: ${{ secrets.DIST_P12_PASSWORD }}
+          PROFILE: ${{ secrets.PROFILE_BASE64 }}
+          ASC_KEY: ${{ secrets.ASC_KEY_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+        run: |
+          KC=$RUNNER_TEMP/build.keychain-db; KCP=$(openssl rand -hex 12)
+          security create-keychain -p "$KCP" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KCP" "$KC"
+          echo "$P12" | base64 --decode > $RUNNER_TEMP/dist.p12
+          security import $RUNNER_TEMP/dist.p12 -P "$P12_PASS" -A -t cert -f pkcs12 -k "$KC"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KCP" "$KC" >/dev/null
+          security list-keychain -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          echo "$PROFILE" | base64 --decode > $RUNNER_TEMP/fp.mobileprovision
+          UUID=$(security cms -D -i $RUNNER_TEMP/fp.mobileprovision | plutil -extract UUID raw -)
+          cp $RUNNER_TEMP/fp.mobileprovision ~/Library/MobileDevice/Provisioning\ Profiles/$UUID.mobileprovision
+          echo "PROFILE_UUID=$UUID" >> $GITHUB_ENV
+          mkdir -p ~/.appstoreconnect/private_keys
+          echo "$ASC_KEY" | base64 --decode > ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8
+          echo "ASC_KEY_PATH=$HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8" >> $GITHUB_ENV
+
+      - name: Generate project
+        env:
+          FLOWPEN_APP_KEY: ${{ secrets.FLOWPEN_APP_KEY }}
+        run: |
+          brew install xcodegen >/dev/null 2>&1 || brew install xcodegen
+          printf 'FLOWPEN_APP_KEY = %s\n' "$FLOWPEN_APP_KEY" > ci/Secrets.xcconfig
+          xcodegen generate
+
+      - name: Archive
+        run: |
+          set -o pipefail
+          BUILD=$((100 + ${{ github.run_number }}))
+          xcodebuild archive -project FlowPen.xcodeproj -scheme FlowPen \
+            -configuration Release -destination "generic/platform=iOS" \
+            -archivePath build/FlowPen.xcarchive \
+            CURRENT_PROJECT_VERSION=$BUILD \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution" \
+            PROVISIONING_PROFILE_SPECIFIER=$PROFILE_UUID DEVELOPMENT_TEAM=9YY74WTMGS \
+            2>&1 | tee archive-log.txt | grep -E "error:|\*\* ARCHIVE" | head -100
+
+      - name: Export and upload
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          cat > build/ExportOptions.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>teamID</key><string>9YY74WTMGS</string>
+            <key>provisioningProfiles</key><dict><key>com.sarp.flowpen</key><string>$PROFILE_UUID</string></dict>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          PLIST
+          sed -i '' 's/^          //' build/ExportOptions.plist
+          xcodebuild -exportArchive -archivePath build/FlowPen.xcarchive \
+            -exportOptionsPlist build/ExportOptions.plist -exportPath build/export \
+            -authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" 2>&1 | tail -40
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: archive-log
+          path: archive-log.txt
+          retention-days: 5

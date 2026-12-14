@@ -1,0 +1,76 @@
+name: FlowPen
+options:
+  bundleIdPrefix: com.sarp
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+configFiles:
+  Debug: ci/Base.xcconfig
+  Release: ci/Base.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  FlowPen:
+    type: application
+    platform: iOS
+    sources:
+      - path: App/Sources
+      - path: App/Resources
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: FlowPen
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIRequiresFullScreen: false
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        ITSAppUsesNonExemptEncryption: false
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: false
+        NSMicrophoneUsageDescription: FlowPen uses the microphone so you can ask the AI by voice.
+        NSSpeechRecognitionUsageDescription: FlowPen turns your spoken question into text on your device.
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: PDF
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.adobe.pdf]
+        FPAPIBaseURL: $(FLOWPEN_API_URL)
+        FPAppKey: $(FLOWPEN_APP_KEY)
+        CFBundleLocalizations: [en, tr]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sarp.flowpen
+        TARGETED_DEVICE_FAMILY: "2"
+        SUPPORTS_MACCATALYST: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        DEVELOPMENT_TEAM: 9YY74WTMGS
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_PREVIEWS: YES
+        LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+        SWIFT_EMIT_LOC_STRINGS: YES
+  FlowPenUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: FlowPen
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sarp.flowpen.uitests
+        TARGETED_DEVICE_FAMILY: "2"
+        DEVELOPMENT_TEAM: 9YY74WTMGS
+schemes:
+  FlowPen:
+    build:
+      targets:
+        FlowPen: all
+        FlowPenUITests: [test]
+    test:
+      targets: [FlowPenUITests]
+      gatherCoverageData: false

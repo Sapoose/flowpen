@@ -1,0 +1,3 @@
+FLOWPEN_API_URL = https:/$()/flowpen-api.sarpk2007.workers.dev
+FLOWPEN_APP_KEY =
+#include? "Secrets.xcconfig"

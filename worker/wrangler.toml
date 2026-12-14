@@ -1,0 +1,12 @@
+name = "flowpen-api"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[[kv_namespaces]]
+binding = "QUOTA"
+id = "91e7fa5691874434b73c42fa386aed84"
+
+[vars]
+DAILY_LIMIT = "150"
+OPUS_DAILY_LIMIT = "20"
