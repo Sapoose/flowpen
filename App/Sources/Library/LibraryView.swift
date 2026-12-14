@@ -16,6 +16,7 @@ struct LibraryView: View {
     @State private var selection: LibraryFilter? = .all
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     @State private var query = ""
+    @State private var isPortrait = true
 
     @State private var showImporter = false
     @State private var importError: String?
@@ -68,23 +69,20 @@ struct LibraryView: View {
         return nil
     }
 
-    private var titleText: Text {
-        switch filter {
-        case .all: return L("Notebooks")
-        case .recent: return L("Recent")
-        case .folder(let n): return Text(n)
-        }
-    }
-
     // MARK: Body
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            sidebar
-        } detail: {
-            detail
+        GeometryReader { geo in
+            let portrait = geo.size.height >= geo.size.width
+            NavigationSplitView(columnVisibility: $columnVisibility) {
+                sidebar
+            } detail: {
+                detail
+            }
+            .navigationSplitViewStyle(.balanced)
+            .onAppear { isPortrait = portrait }
+            .onChange(of: portrait) { _, new in isPortrait = new }
         }
-        .navigationSplitViewStyle(.balanced)
         .fileImporter(isPresented: $showImporter,
                       allowedContentTypes: [.pdf],
                       allowsMultipleSelection: true) { result in
@@ -137,7 +135,6 @@ struct LibraryView: View {
                 if let nb = deleting {
                     UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
                     withAnimation(Theme.Motion.smooth) { store.delete(nb.id) }
-                    CoverCache.invalidate(nb.id)
                 }
                 deleting = nil
             } label: { L("Delete") }
@@ -160,8 +157,11 @@ struct LibraryView: View {
             Section {
                 ForEach(allFolders, id: \.self) { name in
                     HStack(spacing: 10) {
-                        Circle().fill(dotColor(for: name)).frame(width: 10, height: 10)
-                        Text(name).foregroundStyle(Theme.Colors.textPrimary)
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(dotColor(for: name)).frame(width: 8, height: 8)
+                        Text(name)
+                            .fontWeight(selection == .folder(name) ? .semibold : .regular)
+                            .foregroundStyle(Theme.Colors.textPrimary)
                         Spacer()
                     }
                     .tag(LibraryFilter.folder(name))
@@ -189,11 +189,16 @@ struct LibraryView: View {
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
         .background(Theme.Colors.bg)
+        .overlay(alignment: .trailing) {
+            Rectangle().fill(Theme.Colors.rule).frame(width: 1).ignoresSafeArea()
+        }
         .navigationTitle(Text("FlowPen"))
     }
 
     private func sidebarRow(_ value: LibraryFilter, title: Text, symbol: String, id: String) -> some View {
-        Label(title: { title }, icon: { Image(systemName: symbol) })
+        Label(title: { title.fontWeight(selection == value ? .semibold : .regular) },
+              icon: { Image(systemName: symbol) })
+            .foregroundStyle(Theme.Colors.textPrimary)
             .tag(value)
             .listRowBackground(rowBackground(selection == value))
             .accessibilityIdentifier(id)
@@ -202,7 +207,7 @@ struct LibraryView: View {
     @ViewBuilder
     private func rowBackground(_ selected: Bool) -> some View {
         if selected {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(Theme.Colors.accentSoft)
                 .padding(.horizontal, 8)
         } else {
@@ -211,29 +216,31 @@ struct LibraryView: View {
     }
 
     private func dotColor(for folder: String) -> Color {
-        store.notebooks.first(where: { $0.folder == folder })?.color.bottom ?? Theme.Colors.textTertiary
+        store.notebooks.first(where: { $0.folder == folder })?.color.fill ?? Theme.Colors.textTertiary
     }
 
     // MARK: Detail
 
     private var detail: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Theme.Space.l) {
+            VStack(alignment: .leading, spacing: 0) {
                 header
-                if columnVisibility == .detailOnly { chipRow }
-                content
+                searchField.padding(.top, 20)
+                if isPortrait { tabRow.padding(.top, 14) }
+                sectionHeader.padding(.top, isPortrait ? 28 : 24)
+                content.padding(.top, 20)
             }
             .padding(.horizontal, Theme.Space.screenMargin)
             .padding(.bottom, Theme.Space.xxxl)
         }
         .background(Theme.Colors.bg.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, placement: .toolbar,
-                    prompt: Text("Search notebooks", tableName: "Library"))
+        .toolbarBackground(Theme.Colors.bg, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button {} label: { LLabel("Recent", "checkmark") }
+                    Button {} label: { LLabel("Recently opened", "checkmark") }
                 } label: {
                     Image(systemName: "arrow.up.arrow.down")
                 }
@@ -258,7 +265,7 @@ struct LibraryView: View {
         }
         .overlay {
             if dropTargeted {
-                RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(Theme.Colors.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
                     .padding(Theme.Space.m)
                     .allowsHitTesting(false)
@@ -266,37 +273,71 @@ struct LibraryView: View {
         }
     }
 
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
-            VStack(alignment: .leading, spacing: 2) {
-                titleText
-                    .font(Theme.Font.display)
-                    .foregroundStyle(Theme.Colors.textPrimary)
-                    .lineLimit(1)
-                    .accessibilityAddTraits(.isHeader)
-                if !scoped.isEmpty {
-                    Text(String(localized: "\(scoped.count) notebooks", table: "Library"))
-                        .font(Theme.Font.footnote)
-                        .foregroundStyle(Theme.Colors.textTertiary)
-                }
-            }
-            Spacer(minLength: Theme.Space.m)
-            Button { showImporter = true } label: {
-                PrimaryCapsuleLabel(key: "Import PDF", systemImage: "plus")
-            }
-            .buttonStyle(TilePressStyle())
-            .accessibilityIdentifier("importButton")
-        }
-        .padding(.top, Theme.Space.s)
+    private var eyebrowText: String {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("EEEEdMMMM")
+        return "FLOWPEN · " + f.string(from: Date()).uppercased(with: Locale.current)
     }
 
-    private var chipRow: some View {
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(eyebrowText)
+                .font(Theme.Font.eyebrow)
+                .tracking(0.8)
+                .foregroundStyle(Theme.Colors.textTertiary)
+                .lineLimit(1)
+            HStack(alignment: .lastTextBaseline, spacing: Theme.Space.m) {
+                L("Library")
+                    .font(.system(size: 44, weight: .semibold, design: .serif))
+                    .tracking(-1)
+                    .foregroundStyle(Theme.Colors.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: Theme.Space.m)
+                Button { showImporter = true } label: {
+                    PrimaryCapsuleLabel(key: "Import PDF", systemImage: "plus")
+                }
+                .buttonStyle(TilePressStyle())
+                .accessibilityIdentifier("importButton")
+            }
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(Theme.Colors.textTertiary)
+            TextField(text: $query) {
+                L("Search notebooks")
+            }
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .foregroundStyle(Theme.Colors.textPrimary)
+            .accessibilityIdentifier("searchField")
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.Colors.textTertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Clear", tableName: "Library"))
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 42)
+        .background(Theme.Colors.surface,
+                    in: RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous))
+        .hairline(radius: Theme.Radius.field)
+    }
+
+    private var tabRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Theme.Space.s) {
-                chip(title: L("All"), selected: filter == .all, id: "chip-all") { selection = .all }
-                chip(title: L("Recent"), selected: filter == .recent, id: "chip-recent") { selection = .recent }
+            HStack(spacing: 22) {
+                tab(title: L("All"), color: nil, selected: filter == .all, id: "chip-all") { selection = .all }
+                tab(title: L("Recent"), color: nil, selected: filter == .recent, id: "chip-recent") { selection = .recent }
                 ForEach(allFolders, id: \.self) { name in
-                    chip(title: Text(name), selected: filter == .folder(name), id: "chip-\(name)") {
+                    tab(title: Text(name), color: dotColor(for: name),
+                        selected: filter == .folder(name), id: "chip-\(name)") {
                         selection = .folder(name)
                     }
                 }
@@ -306,28 +347,76 @@ struct LibraryView: View {
                     showNewFolder = true
                 } label: {
                     Image(systemName: "plus")
-                        .font(Theme.Font.chip)
-                        .foregroundStyle(Theme.Colors.textSecondary)
-                        .frame(width: Theme.Size.chipHeight, height: Theme.Size.chipHeight)
-                        .background(Theme.Colors.surfaceSunken, in: Capsule())
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Theme.Colors.textTertiary)
+                        .frame(height: 44)
                 }
                 .accessibilityIdentifier("chip-new")
                 .accessibilityLabel(Text("New Subject", tableName: "Library"))
             }
+            .padding(.horizontal, 2)
+        }
+        .frame(height: 44)
+        .background(alignment: .bottom) {
+            Rectangle().fill(Theme.Colors.rule).frame(height: Theme.Line.rule)
         }
     }
 
-    private func chip(title: Text, selected: Bool, id: String, action: @escaping () -> Void) -> some View {
+    private func tab(title: Text, color: Color?, selected: Bool, id: String,
+                     action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            title
-                .font(Theme.Font.chip)
-                .foregroundStyle(selected ? Theme.Colors.accent : Theme.Colors.textSecondary)
-                .padding(.horizontal, 14)
-                .frame(height: Theme.Size.chipHeight)
-                .background(selected ? Theme.Colors.accentSoft : Theme.Colors.surfaceSunken, in: Capsule())
+            HStack(spacing: 7) {
+                if let color {
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(color).frame(width: 8, height: 8)
+                }
+                title
+                    .font(.system(size: 15, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Theme.Colors.textPrimary : Theme.Colors.textSecondary)
+                    .lineLimit(1)
+            }
+            .frame(height: 44)
+            .overlay(alignment: .bottom) {
+                if selected {
+                    Rectangle().fill(Theme.Colors.ruleStrong).frame(height: Theme.Line.section)
+                }
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var sectionTitle: Text {
+        switch filter {
+        case .all: return L("All notebooks")
+        case .recent: return L("Recent")
+        case .folder(let n): return Text(n)
+        }
+    }
+
+    private var sectionHeader: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Rectangle().fill(Theme.Colors.ruleStrong).frame(height: Theme.Line.section)
+            HStack(alignment: .lastTextBaseline, spacing: 10) {
+                sectionTitle
+                    .font(Theme.Font.title)
+                    .foregroundStyle(Theme.Colors.textPrimary)
+                    .lineLimit(1)
+                Text(String(localized: "\(scoped.count) notebooks", table: "Library"))
+                    .font(Theme.Font.number)
+                    .foregroundStyle(Theme.Colors.textTertiary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                HStack(spacing: 4) {
+                    L("Sort:").foregroundStyle(Theme.Colors.textSecondary)
+                    L("Recently opened").fontWeight(.semibold).foregroundStyle(Theme.Colors.textPrimary)
+                }
+                .font(Theme.Font.footnote)
+                .lineLimit(1)
+            }
+        }
     }
 
     @ViewBuilder
@@ -341,17 +430,17 @@ struct LibraryView: View {
                         .font(.system(size: 34, weight: .light))
                         .foregroundStyle(Theme.Colors.textTertiary)
                     L("Nothing here yet")
-                        .font(Theme.Font.headline)
-                        .foregroundStyle(Theme.Colors.textSecondary)
+                        .font(Theme.Font.serifHeadline)
+                        .foregroundStyle(Theme.Colors.textPrimary)
                     L("Move a notebook here with its long-press menu.")
                         .font(Theme.Font.footnote)
                         .foregroundStyle(Theme.Colors.textTertiary)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.top, 80)
+                .padding(.top, 60)
             } else {
                 ContentUnavailableView.search(text: query)
-                    .padding(.top, 40)
+                    .padding(.top, 20)
             }
         } else {
             grid
@@ -359,8 +448,8 @@ struct LibraryView: View {
     }
 
     private var grid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 180, maximum: 220), spacing: Theme.Space.gridGutter)],
-                  alignment: .leading, spacing: 26) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 170, maximum: 220), spacing: Theme.Space.gridGutter)],
+                  alignment: .leading, spacing: 28) {
             ForEach(visible) { nb in
                 NotebookTile(
                     notebook: nb,
@@ -376,23 +465,25 @@ struct LibraryView: View {
                 )
             }
         }
-        .padding(.top, Theme.Space.s)
         .animation(Theme.Motion.smooth, value: visible.map(\.id))
     }
 
     private var emptyState: some View {
         VStack(spacing: Theme.Space.xl) {
             ZStack {
-                emptyTile(.plum, symbol: "function", angle: -8, dx: -46)
-                emptyTile(.lagoon, symbol: "atom", angle: 8, dx: 46)
-                emptyTile(.ink, symbol: "book.closed", angle: 0, dx: 0)
+                BookCover(color: .plum, symbol: "function")
+                    .frame(width: 72).rotationEffect(.degrees(-8)).offset(x: -46, y: 4)
+                BookCover(color: .lagoon, symbol: "atom")
+                    .frame(width: 72).rotationEffect(.degrees(8)).offset(x: 46, y: 4)
+                BookCover(color: .ink, symbol: "book.closed")
+                    .frame(width: 72).offset(y: -6)
             }
             .frame(height: 130)
-            .padding(.top, 40)
+            .padding(.top, 30)
 
             VStack(spacing: Theme.Space.s) {
                 L("No notebooks yet")
-                    .font(Theme.Font.title)
+                    .font(Theme.Font.serifHeadline)
                     .foregroundStyle(Theme.Colors.textPrimary)
                 L("Import a PDF and start studying with your Pencil.")
                     .font(Theme.Font.callout)
@@ -407,16 +498,6 @@ struct LibraryView: View {
         }
         .frame(maxWidth: 360)
         .frame(maxWidth: .infinity)
-    }
-
-    private func emptyTile(_ color: Theme.TileColor, symbol: String, angle: Double, dx: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .fill(color.gradient)
-            .frame(width: 72, height: 96)
-            .overlay(Image(systemName: symbol).font(.system(size: 26, weight: .light)).foregroundStyle(.white))
-            .elevation(.mid)
-            .rotationEffect(.degrees(angle))
-            .offset(x: dx, y: angle == 0 ? -6 : 4)
     }
 
     // MARK: Export overlay

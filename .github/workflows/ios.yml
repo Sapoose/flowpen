@@ -14,6 +14,10 @@ on:
         description: "Run UI tests"
         type: boolean
         default: true
+      only_testing:
+        description: "Optional -only-testing target, e.g. FlowPenUITests/AITests"
+        type: string
+        default: ""
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -62,6 +66,7 @@ jobs:
             -project FlowPen.xcodeproj -scheme FlowPen \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.id }}" \
             -resultBundlePath build/tests.xcresult \
+            ${{ inputs.only_testing && format('-only-testing:{0}', inputs.only_testing) || '' }} \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee build-log.txt | grep -E "error:|warning: unre|Test Case|\*\* TEST|failed|passed" | grep -v "^$" | head -400
 
       - name: Build only (no tests)

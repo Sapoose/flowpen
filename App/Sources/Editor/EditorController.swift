@@ -209,6 +209,10 @@ final class EditorController: NSObject, ObservableObject {
         if abs(pdfView.pageBreakMargins.left - side) > 0.5 {
             pdfView.pageBreakMargins = UIEdgeInsets(top: 8, left: side, bottom: 8, right: side)
             pdfView.layoutDocumentView()
+            // Re-run size-to-fit so the new margins are respected (otherwise the first page
+            // keeps the pre-margin scale and looks zoomed in / off-centre).
+            pdfView.autoScales = false
+            pdfView.autoScales = true
         }
         updateScaleLimits()
         installScrollObserverIfNeeded()

@@ -37,9 +37,11 @@ struct ColorIconSheet: View {
                 .padding(.bottom, Theme.Space.xl)
             }
             .background(Theme.Colors.bg)
-            .navigationTitle(Text("Color & Icon", tableName: "Library"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    L("Color & Icon").font(Theme.Font.title).foregroundStyle(Theme.Colors.textPrimary)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button { dismiss() } label: { L("Done") }
                         .accessibilityIdentifier("colorSheetDone")
@@ -60,11 +62,11 @@ struct ColorIconSheet: View {
             onChange(notebook)
         } label: {
             Circle()
-                .fill(color.gradient)
+                .fill(color.fill)
                 .frame(width: 36, height: 36)
                 .padding(3)
                 .overlay(
-                    Circle().strokeBorder(Theme.Colors.accent, lineWidth: selected ? 3 : 0)
+                    Circle().strokeBorder(Theme.Colors.ruleStrong, lineWidth: selected ? 2 : 0)
                 )
                 .padding(3)
         }
@@ -84,12 +86,16 @@ struct ColorIconSheet: View {
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: 20, weight: .regular))
-                .foregroundStyle(selected ? Theme.Colors.accent : Theme.Colors.textSecondary)
+                .foregroundStyle(Theme.Colors.textPrimary)
                 .frame(maxWidth: .infinity)
                 .frame(height: 48)
                 .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(selected ? Theme.Colors.accentSoft : Theme.Colors.surfaceSunken.opacity(0.6))
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(selected ? Theme.Colors.accentSoft : Theme.Colors.surface)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(selected ? Theme.Colors.ruleStrong : Theme.Colors.rule, lineWidth: 1)
                 )
         }
         .buttonStyle(.plain)

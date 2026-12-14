@@ -61,100 +61,69 @@ enum RelativeDate {
     }
 }
 
-// MARK: - Cover cache
+// MARK: - Book-cloth cover
 
-enum CoverCache {
-    private static let cache: NSCache<NSUUID, UIImage> = {
-        let c = NSCache<NSUUID, UIImage>()
-        c.countLimit = 400
-        return c
-    }()
+/// Flat cloth cover: darker spine band, inset blind-stamp frame, glyph, mono page count.
+struct BookCover: View {
+    let color: Theme.TileColor
+    let symbol: String
+    var pageCount: Int?
 
-    static func cached(_ id: UUID) -> UIImage? {
-        cache.object(forKey: id as NSUUID)
-    }
+    var body: some View {
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 3, bottomLeadingRadius: 3,
+                                           bottomTrailingRadius: 6, topTrailingRadius: 6,
+                                           style: .continuous)
+        GeometryReader { geo in
+            let w = geo.size.width
+            let spine = w * 0.075
+            let inset = w * 0.057
+            ZStack(alignment: .topLeading) {
+                color.fill
+                color.spine.frame(width: spine)
+                color.onFill.opacity(0.22).frame(width: 1).offset(x: spine - 1)
 
-    static func invalidate(_ id: UUID) {
-        cache.removeObject(forKey: id as NSUUID)
-    }
-
-    /// Decodes the cover JPEG off the main thread and caches it.
-    static func load(id: UUID, url: URL) async -> UIImage? {
-        if let hit = cached(id) { return hit }
-        let image: UIImage? = await Task.detached(priority: .utility) {
-            guard let raw = UIImage(contentsOfFile: url.path) else { return nil }
-            return raw.preparingForDisplay() ?? raw
-        }.value
-        if let image { cache.setObject(image, forKey: id as NSUUID) }
-        return image
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .strokeBorder(color.onFill.opacity(0.3), lineWidth: 1)
+                    .overlay {
+                        Image(systemName: symbol)
+                            .font(.system(size: w * 0.195, weight: .light))
+                            .foregroundStyle(color.onFill)
+                            .offset(y: -geo.size.height * 0.04)
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        if let pageCount {
+                            VStack(alignment: .trailing, spacing: 6) {
+                                Text(String(localized: "\(pageCount) pp", table: "Library"))
+                                    .font(Theme.Font.eyebrow)
+                                    .textCase(.uppercase)
+                                    .tracking(0.8)
+                                    .foregroundStyle(color.onFill.opacity(0.75))
+                                Rectangle().fill(color.onFill.opacity(0.3)).frame(height: 1)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.bottom, 10)
+                        }
+                    }
+                    .padding(.leading, spine + inset)
+                    .padding(.trailing, inset)
+                    .padding(.vertical, inset)
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+            .clipShape(shape)
+        }
+        .aspectRatio(3.0 / 4.0, contentMode: .fit)
+        .elevation(.low)
     }
 }
 
-// MARK: - Tile cover
-
-/// The 3:4 gradient cover: color, symbol, subtle first-page texture, page badge.
+/// Cover for a notebook.
 struct TileCover: View {
     let notebook: Notebook
     var showsBadge = true
 
-    @State private var cover: UIImage?
-
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous)
-        GeometryReader { geo in
-            ZStack {
-                shape.fill(notebook.color.gradient)
-
-                if let cover {
-                    Image(uiImage: cover)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
-                        .opacity(0.2)
-                        .blendMode(.softLight)
-                        .transition(.opacity)
-                }
-
-                // top highlight
-                LinearGradient(colors: [Color.white.opacity(0.18), .clear],
-                               startPoint: .top, endPoint: .bottom)
-                    .frame(height: geo.size.height * 0.4)
-                    .frame(maxHeight: .infinity, alignment: .top)
-
-                // spine
-                LinearGradient(colors: [Color.black.opacity(0.14), .clear],
-                               startPoint: .leading, endPoint: .trailing)
-                    .frame(width: 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                Image(systemName: notebook.symbol)
-                    .font(.system(size: geo.size.width * 0.32, weight: .light))
-                    .foregroundStyle(.white.opacity(0.96))
-                    .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
-
-                if showsBadge {
-                    Text(String(localized: "\(notebook.pageCount) pp", table: "Library"))
-                        .font(Theme.Font.caption)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(Color.black.opacity(0.22), in: Capsule())
-                        .padding(10)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                }
-            }
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5))
-        }
-        .aspectRatio(3.0 / 4.0, contentMode: .fit)
-        .elevation(.low)
-        .task(id: notebook.id) {
-            if let hit = CoverCache.cached(notebook.id) { cover = hit; return }
-            let url = LibraryStore.shared.coverURL(for: notebook.id)
-            let img = await CoverCache.load(id: notebook.id, url: url)
-            withAnimation(Theme.Motion.fade) { cover = img }
-        }
+        BookCover(color: notebook.color, symbol: notebook.symbol,
+                  pageCount: showsBadge ? notebook.pageCount : nil)
     }
 }
 
@@ -168,20 +137,20 @@ struct TilePressStyle: ButtonStyle {
     }
 }
 
-/// Primary capsule button ("Import PDF").
+/// Primary ink button ("Import PDF").
 struct PrimaryCapsuleLabel: View {
     let key: LocalizedStringKey
     let systemImage: String
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: systemImage).font(.system(size: 14, weight: .semibold))
+        HStack(spacing: 8) {
+            Image(systemName: systemImage).font(.system(size: 16, weight: .bold))
             L(key).font(Theme.Font.subhead)
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(Theme.Colors.onAccent)
         .padding(.horizontal, 16)
-        .frame(height: 40)
-        .background(Theme.Colors.accent, in: Capsule())
-        .elevation(.low)
+        .frame(height: 42)
+        .background(Theme.Colors.accent,
+                    in: RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
     }
 }
 

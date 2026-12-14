@@ -48,11 +48,17 @@ final class AITests: XCTestCase {
 
         // 1. AI lasso around a question region (a diagonal drag; the lasso closes into its bounding shape).
         element("tool-aiLasso").tap()
+        sleep(1)
+        let lassoAttach = XCTAttachment(string: "aiLassoView exists: \(element("aiLassoView").exists)\n" + app.debugDescription)
+        lassoAttach.name = "29-tree-after-tool"; lassoAttach.lifetime = .keepAlways; add(lassoAttach)
+        shot("29-ai-tool")
         let win = app.windows.firstMatch
         let start = win.coordinate(withNormalizedOffset: CGVector(dx: 0.14, dy: 0.24))
         let end = win.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.38))
         start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
 
+        sleep(1)
+        shot("29b-after-drag")
         let summarize = element("aiChip-summarize")
         XCTAssertTrue(summarize.waitForExistence(timeout: 5), "quick-action chips did not appear")
         XCTAssertTrue(element("aiChip-solve").exists)
