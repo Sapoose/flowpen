@@ -1,0 +1,131 @@
+import Foundation
+import PDFKit
+import PencilKit
+import UIKit
+
+/// Flattens a notebook (original PDF + inserted pages + ink) into a single PDF in the temp folder.
+enum PDFExporter {
+    enum ExportError: LocalizedError {
+        case noPages, sourceMissing
+        var errorDescription: String? {
+            switch self {
+            case .noPages: return String(localized: "This notebook has no pages.", table: "Library")
+            case .sourceMissing: return String(localized: "The original PDF is missing.", table: "Library")
+            }
+        }
+    }
+
+    /// Renders off the main thread. `progress` is called with 0...1 from a background queue.
+    @MainActor
+    static func export(notebook: Notebook,
+                       store: LibraryStore,
+                       progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        guard let meta = store.meta(for: notebook.id), !meta.pages.isEmpty else { throw ExportError.noPages }
+        let pdfURL = store.pdfURL(for: notebook.id)
+        let inkFolder = store.inkFolder(for: notebook.id)
+        let title = notebook.title
+        let pages = meta.pages
+
+        return try await Task.detached(priority: .userInitiated) {
+            try render(title: title, pages: pages, pdfURL: pdfURL, inkFolder: inkFolder, progress: progress)
+        }.value
+    }
+
+    private static func fileName(for title: String) -> String {
+        let bad = CharacterSet(charactersIn: "/\\:?%*|\"<>").union(.controlCharacters)
+        let cleaned = title.components(separatedBy: bad).joined(separator: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (cleaned.isEmpty ? "Notebook" : cleaned) + ".pdf"
+    }
+
+    private static func render(title: String,
+                               pages: [PageRef],
+                               pdfURL: URL,
+                               inkFolder: URL,
+                               progress: @Sendable (Double) -> Void) throws -> URL {
+        let doc = PDFDocument(url: pdfURL)
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FlowPenExport-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let outURL = dir.appendingPathComponent(fileName(for: title))
+
+        let format = UIGraphicsPDFRendererFormat()
+        format.documentInfo = [kCGPDFContextTitle as String: title,
+                               kCGPDFContextCreator as String: "FlowPen"]
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792), format: format)
+
+        try renderer.writePDF(to: outURL) { ctx in
+            for (i, ref) in pages.enumerated() {
+                autoreleasepool {
+                    drawPage(ref, doc: doc, inkFolder: inkFolder, ctx: ctx)
+                }
+                progress(Double(i + 1) / Double(pages.count))
+            }
+        }
+        return outURL
+    }
+
+    private static func drawPage(_ ref: PageRef,
+                                 doc: PDFDocument?,
+                                 inkFolder: URL,
+                                 ctx: UIGraphicsPDFRendererContext) {
+        switch ref.kind {
+        case .blank(let w, let h):
+            let size = CGSize(width: w, height: h)
+            ctx.beginPage(withBounds: CGRect(origin: .zero, size: size), pageInfo: [:])
+            UIColor.white.setFill()
+            UIRectFill(CGRect(origin: .zero, size: size))
+            drawInk(ref.id, size: size, inkFolder: inkFolder)
+
+        case .pdf(let index, let crop):
+            guard let page = doc?.page(at: index) else {
+                let size = CGSize(width: 612, height: 792)
+                ctx.beginPage(withBounds: CGRect(origin: .zero, size: size), pageInfo: [:])
+                UIColor.white.setFill()
+                UIRectFill(CGRect(origin: .zero, size: size))
+                return
+            }
+            let box = page.bounds(for: .cropBox)
+            let rotated = page.rotation % 180 != 0
+            var size = rotated ? CGSize(width: box.height, height: box.width) : box.size
+            var cropRel: CGRect?
+            if let crop, !rotated {
+                let c = crop.cgRect.offsetBy(dx: -box.minX, dy: -box.minY).intersection(CGRect(origin: .zero, size: box.size))
+                if !c.isNull, c.width > 1, c.height > 1 {
+                    cropRel = c
+                    size = c.size
+                }
+            }
+            let bounds = CGRect(origin: .zero, size: size)
+            ctx.beginPage(withBounds: bounds, pageInfo: [:])
+            UIColor.white.setFill()
+            UIRectFill(bounds)
+
+            let cg = ctx.cgContext
+            cg.saveGState()
+            cg.translateBy(x: 0, y: size.height)
+            cg.scaleBy(x: 1, y: -1)
+            if let c = cropRel {
+                cg.clip(to: bounds)
+                cg.translateBy(x: -c.minX, y: -c.minY)
+            }
+            page.draw(with: .cropBox, to: cg)
+            cg.restoreGState()
+
+            drawInk(ref.id, size: size, inkFolder: inkFolder)
+        }
+    }
+
+    private static func drawInk(_ pageID: UUID, size: CGSize, inkFolder: URL) {
+        let url = inkFolder.appendingPathComponent("\(pageID.uuidString).drawing")
+        guard let data = try? Data(contentsOf: url),
+              let drawing = try? PKDrawing(data: data),
+              !drawing.strokes.isEmpty else { return }
+        let rect = CGRect(origin: .zero, size: size)
+        var image: UIImage?
+        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+            image = drawing.image(from: rect, scale: 2)
+        }
+        image?.draw(in: rect)
+    }
+}

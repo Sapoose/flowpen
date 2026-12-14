@@ -1,0 +1,101 @@
+import SwiftUI
+
+/// AI-surface styling built on Theme tokens. AI UI uses ONE solid accent (no gradients);
+/// change the token in Theme and every AI surface follows.
+enum AIStyle {
+    /// Solid AI accent (chip icons, default chip fill, thinking dots, send buttons).
+    static var accent: Color { Theme.Colors.ai }
+    /// AI line-work (selection outline, outlined buttons, badge text) — brighter on dark.
+    static var line: Color { Theme.Colors.aiLine }
+    static var accentSoft: Color { Theme.Colors.aiSoft }
+    /// Visible 1 pt separators.
+    static let hairline: CGFloat = Theme.Line.rule
+}
+
+/// 1 pt separator line in the stroke color.
+struct AIHairline: View {
+    var vertical = false
+    var body: some View {
+        Rectangle()
+            .fill(Theme.Colors.rule)
+            .frame(width: vertical ? AIStyle.hairline : nil, height: vertical ? nil : AIStyle.hairline)
+    }
+}
+
+extension View {
+    /// Solid, grounded surface: fill + 1 pt stroke + calm shadow.
+    func aiSurface(radius: CGFloat, fill: Color = Theme.Colors.surface, elevation level: Elevation = .low) -> some View {
+        background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(Theme.Colors.rule, lineWidth: AIStyle.hairline))
+            .elevation(level)
+    }
+}
+
+/// Wrapping row layout used for chips.
+struct AIFlowLayout: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxW = proposal.width ?? .infinity
+        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, widest: CGFloat = 0
+        for s in subviews {
+            let sz = s.sizeThatFits(.unspecified)
+            if x > 0 && x + sz.width > maxW { y += rowH + spacing; x = 0; rowH = 0 }
+            x += sz.width + spacing
+            rowH = max(rowH, sz.height)
+            widest = max(widest, x - spacing)
+        }
+        return CGSize(width: min(widest, maxW), height: y + rowH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
+        for s in subviews {
+            let sz = s.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + sz.width > bounds.maxX { y += rowH + spacing; x = bounds.minX; rowH = 0 }
+            s.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(sz))
+            x += sz.width + spacing
+            rowH = max(rowH, sz.height)
+        }
+    }
+}
+
+/// Press feedback for chips: scale 0.96 + soft fill.
+struct AIChipButtonStyle: ButtonStyle {
+    var prominent = false
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .opacity(configuration.isPressed && prominent ? 0.85 : 1)
+            .animation(Theme.Motion.snappy, value: configuration.isPressed)
+    }
+}
+
+/// Chip: solid raised surface, 1 pt rule, AI icon. `prominent` = solid AI fill.
+struct AIChipLabel: View {
+    var title: String
+    var symbol: String?
+    var prominent = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(prominent ? Theme.Colors.onAi : AIStyle.accent)
+            }
+            Text(title)
+                .font(Theme.Font.chip)
+                .foregroundStyle(prominent ? Theme.Colors.onAi : Theme.Colors.textPrimary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: Theme.Size.chipHeight)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+            .fill(prominent ? AIStyle.accent : Theme.Colors.surfaceRaised))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+            .strokeBorder(prominent ? AIStyle.accent : Theme.Colors.rule, lineWidth: AIStyle.hairline))
+        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
+    }
+}

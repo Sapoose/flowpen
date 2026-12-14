@@ -1,0 +1,688 @@
+import SwiftUI
+import UIKit
+import PDFKit
+import PencilKit
+import Combine
+
+/// Long-press menu request ("Insert space here").
+struct SpaceMenuRequest: Identifiable, Equatable {
+    let id = UUID()
+    let pageID: UUID
+    /// Cut line in page overlay coordinates (origin top-left).
+    let overlayY: CGFloat
+    /// Press location in the EditorView root coordinate space.
+    let point: CGPoint
+}
+
+enum SpaceSize: String, CaseIterable, Identifiable {
+    case small, medium, large
+    var id: String { rawValue }
+    var height: CGFloat {
+        switch self {
+        case .small: return 180
+        case .medium: return 320
+        case .large: return 560
+        }
+    }
+}
+
+struct SearchHit: Identifiable {
+    let id = UUID()
+    let pageID: UUID
+    let pageIndex: Int
+    let snippet: String
+    let selection: PDFSelection
+}
+
+/// Brains of the editor: owns the PDFView, the per-page ink canvases, persistence,
+/// page operations and the `AIPageProvider` implementation.
+@MainActor
+final class EditorController: NSObject, ObservableObject {
+
+    // MARK: Published UI state
+
+    @Published var title: String
+    @Published private(set) var pageCount = 0
+    @Published private(set) var currentIndex = 0
+    @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
+    @Published private(set) var isScrolled = false
+    @Published private(set) var isScrolling = false
+    @Published var spaceMenu: SpaceMenuRequest?
+    @Published var searchResults: [SearchHit] = []
+    @Published var isSearching = false
+    @Published private(set) var documentGeneration = 0
+
+    // MARK: Collaborators
+
+    let notebookID: UUID
+    let tools = EditorToolState()
+    let container = EditorCanvasContainer()
+    let sharedUndo = UndoManager()
+    let thumbnails = ThumbnailLoader()
+    let ink: InkStore
+    weak var ai: AIController?
+    /// Origin of the EditorView root in window coordinates (for rectOnScreen / menus).
+    var rootOriginInWindow: CGPoint = .zero
+
+    var pdfView: PDFView { container.pdfView }
+
+    // MARK: Document state
+
+    var meta: NotebookMeta
+    let sourceDocument: PDFDocument?
+    var pages: [PDFPage] = []
+    var idByPage: [ObjectIdentifier: UUID] = [:]
+    var indexByID: [UUID: Int] = [:]
+
+    // MARK: Overlay cache
+
+    var overlays: [UUID: PageOverlayView] = [:]
+    var overlayLRU: [UUID] = []
+    var displayed: Set<UUID> = []
+    var dirty: Set<UUID> = []
+    let maxCachedOverlays = 8
+
+    // MARK: Misc
+
+    var saveTask: Task<Void, Never>?
+    var scaleTask: Task<Void, Never>?
+    var idleTask: Task<Void, Never>?
+    var markerTask: Task<Void, Never>?
+    var lastScrollTime: CFTimeInterval = 0
+    var lastPencilTap: CFTimeInterval = 0
+    var pendingAutoReturn = false
+    var didRestoreInitialPage = false
+    var pendingHits: [SearchHit] = []
+    var hitFlushScheduled = false
+    var scrollObservation: NSKeyValueObservation?
+    weak var observedScrollView: UIScrollView?
+    var observers: [NSObjectProtocol] = []
+    var cancellables = Set<AnyCancellable>()
+    /// Extra top content inset so the first page starts below the top bar / top-docked toolbar.
+    var useTopInset = true
+
+    init(notebook: Notebook) {
+        let store = LibraryStore.shared
+        notebookID = notebook.id
+        title = notebook.title
+        var m = store.meta(for: notebook.id) ?? NotebookMeta(pages: [], lastPageID: nil)
+        let src = PDFDocument(url: store.pdfURL(for: notebook.id))
+        if m.pages.isEmpty, let src {
+            m.pages = (0..<src.pageCount).map { PageRef(id: UUID(), kind: .pdf(index: $0, crop: nil)) }
+        }
+        meta = m
+        sourceDocument = src
+        ink = InkStore(folder: store.inkFolder(for: notebook.id))
+        super.init()
+        configurePDFView()
+        configureObservers()
+        tools.onChange = { [weak self] in self?.applyTool() }
+        rebuildDocument()
+    }
+
+    deinit {
+        for o in observers { NotificationCenter.default.removeObserver(o) }
+    }
+
+    // MARK: - Setup
+
+    private func configurePDFView() {
+        let v = pdfView
+        v.pageOverlayViewProvider = self          // must be set before the document
+        v.displayMode = .singlePageContinuous
+        v.displayDirection = .vertical
+        v.usePageViewController(false, withViewOptions: nil)
+        v.autoScales = true
+        v.displaysPageBreaks = true
+        v.pageShadowsEnabled = true
+        v.pageBreakMargins = UIEdgeInsets(top: 8, left: 32, bottom: 8, right: 32)
+        v.backgroundColor = UIColor(Theme.Colors.canvas)
+        v.isInMarkupMode = true                   // overlays (PencilKit) get Pencil touches
+        v.accessibilityIdentifier = "pdfView"
+
+        container.onLayout = { [weak self] in self?.containerDidLayout() }
+
+        let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+        lp.minimumPressDuration = 0.5
+        lp.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        lp.delegate = self
+        v.addGestureRecognizer(lp)
+
+        let pencil: UIPencilInteraction
+        if #available(iOS 17.5, *) {
+            pencil = UIPencilInteraction(delegate: self)
+        } else {
+            pencil = UIPencilInteraction()
+            pencil.delegate = self
+        }
+        container.addInteraction(pencil)
+    }
+
+    private func configureObservers() {
+        let nc = NotificationCenter.default
+        observers.append(nc.addObserver(forName: .PDFViewPageChanged, object: pdfView, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pageDidChange() }
+        })
+        observers.append(nc.addObserver(forName: .PDFViewScaleChanged, object: pdfView, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scaleDidChange() }
+        })
+        observers.append(nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.saveAll() }
+        })
+        observers.append(nc.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.trimMemory() }
+        })
+        for name in [Notification.Name.NSUndoManagerDidCloseUndoGroup, .NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+            observers.append(nc.addObserver(forName: name, object: sharedUndo, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateUndoState() }
+            })
+        }
+        observers.append(nc.addObserver(forName: .PDFDocumentDidEndFind, object: nil, queue: .main) { [weak self] note in
+            let doc = note.object as? PDFDocument
+            MainActor.assumeIsolated {
+                guard let self, doc === self.pdfView.document else { return }
+                self.finishSearch()
+            }
+        })
+    }
+
+    func bind(ai controller: AIController) {
+        guard ai !== controller else { return }
+        ai = controller
+        controller.provider = self
+        cancellables.removeAll()
+        controller.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.scheduleMarkerRefresh() }
+            .store(in: &cancellables)
+        scheduleMarkerRefresh()
+    }
+
+    // MARK: - Layout
+
+    private func containerDidLayout() {
+        let w = container.bounds.width
+        guard w > 0 else { return }
+        // Pages fill the width with comfortable margins (portrait first); cap page width at 900.
+        let side = max(28, (w - 900) / 2)
+        if abs(pdfView.pageBreakMargins.left - side) > 0.5 {
+            pdfView.pageBreakMargins = UIEdgeInsets(top: 8, left: side, bottom: 8, right: side)
+            pdfView.layoutDocumentView()
+        }
+        updateScaleLimits()
+        installScrollObserverIfNeeded()
+        applyTopInset()
+        if !didRestoreInitialPage, pageCount > 0 {
+            didRestoreInitialPage = true
+            DispatchQueue.main.async { [weak self] in self?.restoreLastPage() }
+        }
+    }
+
+    private func updateScaleLimits() {
+        let fit = pdfView.scaleFactorForSizeToFit
+        guard fit > 0 else { return }
+        pdfView.minScaleFactor = fit * 0.75
+        pdfView.maxScaleFactor = fit * 4
+    }
+
+    private func restoreLastPage() {
+        guard let id = meta.lastPageID, let i = indexByID[id], i > 0, i < pages.count else { return }
+        pdfView.go(to: pages[i])
+        pageDidChange()
+    }
+
+    /// PDFView's internal scroll view (first UIScrollView in its hierarchy that isn't a canvas).
+    var scrollView: UIScrollView? {
+        if let s = observedScrollView { return s }
+        var level: [UIView] = pdfView.subviews
+        for _ in 0..<3 {
+            var next: [UIView] = []
+            for v in level {
+                if let s = v as? UIScrollView, !(s is PKCanvasView) { return s }
+                next.append(contentsOf: v.subviews)
+            }
+            level = next
+        }
+        return nil
+    }
+
+    private func installScrollObserverIfNeeded() {
+        guard observedScrollView == nil, let sv = scrollView else { return }
+        observedScrollView = sv
+        scrollObservation = sv.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
+            MainActor.assumeIsolated { self?.scrollDidChange(sv) }
+        }
+    }
+
+    func applyTopInset() {
+        guard useTopInset, let sv = scrollView else { return }
+        let top = Theme.Size.topBarHeight + (AppSettings.shared.toolbarDock == .top ? 72 : 8)
+        if abs(sv.contentInset.top - top) > 0.5 {
+            sv.contentInset.top = top
+        }
+    }
+
+    private func scrollDidChange(_ sv: UIScrollView) {
+        let y = sv.contentOffset.y + sv.adjustedContentInset.top
+        let scrolled = y > 8
+        if scrolled != isScrolled { isScrolled = scrolled }
+        if spaceMenu != nil { spaceMenu = nil }
+        lastScrollTime = CACurrentMediaTime()
+        if !isScrolling { isScrolling = true }
+        if idleTask == nil {
+            idleTask = Task { @MainActor [weak self] in
+                while true {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    guard let self else { return }
+                    if CACurrentMediaTime() - self.lastScrollTime > 2 {
+                        self.isScrolling = false
+                        self.idleTask = nil
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Document
+
+    func page(for id: UUID) -> PDFPage? {
+        guard let i = indexByID[id], i < pages.count else { return nil }
+        return pages[i]
+    }
+
+    func pageID(for page: PDFPage) -> UUID? { idByPage[ObjectIdentifier(page)] }
+
+    private func makePage(for ref: PageRef) -> PDFPage {
+        switch ref.kind {
+        case .pdf(let index, let crop):
+            if let src = sourceDocument?.page(at: index), let copy = src.copy() as? PDFPage {
+                if let crop { copy.setBounds(crop.cgRect, for: .cropBox) }
+                return copy
+            }
+            return Self.blankPage(width: 612, height: 792)
+        case .blank(let w, let h):
+            return Self.blankPage(width: CGFloat(w), height: CGFloat(h))
+        }
+    }
+
+    static func blankPage(width: CGFloat, height: CGFloat) -> PDFPage {
+        let p = BlankPaperPage()
+        let r = CGRect(x: 0, y: 0, width: max(width, 1), height: max(height, 1))
+        p.setBounds(r, for: .mediaBox)
+        p.setBounds(r, for: .cropBox)
+        return p
+    }
+
+    /// Rebuilds the PDFDocument from `meta.pages`. Ink is saved first and the canvas cache cleared.
+    func rebuildDocument(preserveScroll: Bool = false) {
+        let savedOffset = preserveScroll ? scrollView?.contentOffset : nil
+        saveAllInk()
+        cancelSearch()
+        for o in overlays.values { sharedUndo.removeAllActions(withTarget: o.canvas) }
+        sharedUndo.removeAllActions()
+        overlays.removeAll()
+        overlayLRU.removeAll()
+        displayed.removeAll()
+        dirty.removeAll()
+
+        let doc = PDFDocument()
+        var newPages: [PDFPage] = []
+        idByPage.removeAll()
+        indexByID.removeAll()
+        for (i, ref) in meta.pages.enumerated() {
+            let p = makePage(for: ref)
+            doc.insert(p, at: doc.pageCount)
+            newPages.append(p)
+            idByPage[ObjectIdentifier(p)] = ref.id
+            indexByID[ref.id] = i
+        }
+        doc.delegate = self
+        pages = newPages
+        pageCount = newPages.count
+        pdfView.document = doc
+        documentGeneration += 1
+        thumbnails.removeAll()
+        updateUndoState()
+
+        if let off = savedOffset {
+            pdfView.layoutDocumentView()
+            scrollView?.setContentOffset(off, animated: false)
+            DispatchQueue.main.async { [weak self] in
+                self?.scrollView?.setContentOffset(off, animated: false)
+            }
+        }
+        pageDidChange()
+    }
+
+    func pageDidChange() {
+        guard let p = pdfView.currentPage, let id = pageID(for: p), let i = indexByID[id] else { return }
+        if i != currentIndex { currentIndex = i }
+        meta.lastPageID = id
+    }
+
+    func goToPage(_ index: Int) {
+        guard index >= 0, index < pages.count else { return }
+        pdfView.go(to: pages[index])
+        DispatchQueue.main.async { [weak self] in self?.pageDidChange() }
+    }
+
+    func rename(_ newTitle: String) {
+        let t = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, t != title else { return }
+        title = t
+        let store = LibraryStore.shared
+        if var nb = store.notebooks.first(where: { $0.id == notebookID }) {
+            nb.title = t
+            store.update(nb)
+        }
+    }
+
+    // MARK: - Overlays (called from the PDFPageOverlayViewProvider extension)
+
+    func overlayView(for page: PDFPage) -> UIView? {
+        guard let id = pageID(for: page) else { return nil }
+        if let o = overlays[id] {
+            touch(id)
+            return o
+        }
+        let o = PageOverlayView(pageID: id, undoManager: sharedUndo)
+        o.canvas.delegate = self
+        configure(o.canvas, tool: tools.pkTool)
+        o.markerScale = 1 / max(pdfView.scaleFactor, 0.05)
+        o.onMarkerTap = { [weak self] threadID in self?.ai?.open(threadID: threadID) }
+        overlays[id] = o
+        touch(id)
+        loadDrawing(into: o)
+        refreshMarkers(on: o)
+        evictIfNeeded()
+        return o
+    }
+
+    func overlayWillDisplay(_ view: UIView) {
+        guard let o = view as? PageOverlayView, overlays[o.pageID] === o else { return }
+        displayed.insert(o.pageID)
+        o.markerScale = 1 / max(pdfView.scaleFactor, 0.05)
+        applyCanvasScale(o)
+    }
+
+    func overlayDidEnd(_ view: UIView) {
+        guard let o = view as? PageOverlayView, overlays[o.pageID] === o else { return }
+        displayed.remove(o.pageID)
+        saveIfDirty(o.pageID)
+        let screen = container.window?.screen.scale ?? 2
+        if o.canvas.contentScaleFactor != screen { o.canvas.contentScaleFactor = screen }
+        evictIfNeeded()
+    }
+
+    private func touch(_ id: UUID) {
+        overlayLRU.removeAll { $0 == id }
+        overlayLRU.append(id)
+    }
+
+    private func evictIfNeeded() {
+        while overlays.count > maxCachedOverlays {
+            guard let victim = overlayLRU.first(where: { id in
+                !displayed.contains(id) && ((overlays[id]?.isLoaded ?? true) || !dirty.contains(id))
+            }) else { return }
+            saveIfDirty(victim)
+            if let o = overlays.removeValue(forKey: victim) {
+                sharedUndo.removeAllActions(withTarget: o.canvas)
+                o.canvas.delegate = nil
+            }
+            dirty.remove(victim)
+            overlayLRU.removeAll { $0 == victim }
+        }
+    }
+
+    private func trimMemory() {
+        saveAllInk()
+        for id in overlayLRU where !displayed.contains(id) {
+            if let o = overlays.removeValue(forKey: id) {
+                sharedUndo.removeAllActions(withTarget: o.canvas)
+                o.canvas.delegate = nil
+            }
+        }
+        overlayLRU.removeAll { overlays[$0] == nil }
+        thumbnails.removeAll()
+    }
+
+    private func loadDrawing(into o: PageOverlayView) {
+        let id = o.pageID
+        ink.load(id) { [weak self, weak o] loaded in
+            guard let self, let o else { return }
+            let existing = o.canvas.drawing
+            if let loaded {
+                let merged = existing.strokes.isEmpty ? loaded : loaded.appending(existing)
+                o.canvas.isLoadingDrawing = true
+                o.canvas.drawing = merged
+                o.canvas.isLoadingDrawing = false
+            }
+            o.isLoaded = true
+            if !existing.strokes.isEmpty {
+                self.dirty.insert(id)
+                self.scheduleSave()
+            }
+        }
+    }
+
+    func configure(_ canvas: InkCanvasView, tool: PKTool) {
+        canvas.tool = tool
+        let drawing = tools.isDrawingTool
+        if canvas.isUserInteractionEnabled != drawing { canvas.isUserInteractionEnabled = drawing }
+        let policy: PKCanvasViewDrawingPolicy = (TestMode.isUITest && drawing) ? .anyInput : .pencilOnly
+        if canvas.drawingPolicy != policy { canvas.drawingPolicy = policy }
+    }
+
+    // MARK: - Tools
+
+    func applyTool() {
+        let pk = tools.pkTool
+        for o in overlays.values { configure(o.canvas, tool: pk) }
+        if tools.tool != .eraser { pendingAutoReturn = false }
+        updateLassoView()
+        if spaceMenu != nil { spaceMenu = nil }
+    }
+
+    func toggleEraser() {
+        if tools.tool == .eraser {
+            pendingAutoReturn = false
+            tools.returnToPrevious()
+        } else {
+            tools.set(.eraser)
+            pendingAutoReturn = AppSettings.shared.autoReturnToPen
+        }
+    }
+
+    func handlePencilTap() {
+        let now = CACurrentMediaTime()
+        guard now - lastPencilTap > 0.25 else { return }   // old + new delegate callbacks must not double-toggle
+        lastPencilTap = now
+        switch UIPencilInteraction.preferredTapAction {
+        case .ignore:
+            return
+        case .switchPrevious:
+            pendingAutoReturn = false
+            tools.returnToPrevious()
+        default:
+            toggleEraser()
+        }
+    }
+
+    func strokeDidEnd() {
+        if pendingAutoReturn, tools.tool == .eraser {
+            pendingAutoReturn = false
+            tools.returnToPrevious()
+        }
+    }
+
+    // MARK: - Ink changes & saving
+
+    func drawingDidChange(_ canvas: PKCanvasView) {
+        guard let c = canvas as? InkCanvasView, !c.isLoadingDrawing, let id = c.pageID else { return }
+        dirty.insert(id)
+        thumbnails.invalidate(id)
+        scheduleSave()
+        DispatchQueue.main.async { [weak self] in self?.updateUndoState() }
+    }
+
+    func scheduleSave() {
+        saveTask?.cancel()
+        saveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard !Task.isCancelled else { return }
+            self?.saveAllInk()
+        }
+    }
+
+    func saveIfDirty(_ id: UUID) {
+        guard dirty.contains(id), let o = overlays[id], o.isLoaded else { return }
+        dirty.remove(id)
+        let d = o.canvas.drawing
+        ink.write(d.strokes.isEmpty ? nil : d.dataRepresentation(), for: id)
+        thumbnails.invalidate(id)
+    }
+
+    func saveAllInk() {
+        for id in Array(dirty) { saveIfDirty(id) }
+    }
+
+    func persistMeta() {
+        try? LibraryStore.shared.saveMeta(meta, for: notebookID)
+    }
+
+    /// Saves ink and meta (dismiss, background).
+    func saveAll() {
+        saveAllInk()
+        persistMeta()
+    }
+
+    /// Current drawing of a page: live canvas if loaded, otherwise from disk.
+    func currentDrawing(for id: UUID) -> PKDrawing {
+        if let o = overlays[id], o.isLoaded { return o.canvas.drawing }
+        let disk = ink.loadSync(id) ?? PKDrawing()
+        if let o = overlays[id], !o.canvas.drawing.strokes.isEmpty { return disk.appending(o.canvas.drawing) }
+        return disk
+    }
+
+    // MARK: - Undo
+
+    func updateUndoState() {
+        let u = sharedUndo.canUndo, r = sharedUndo.canRedo
+        if u != canUndo { canUndo = u }
+        if r != canRedo { canRedo = r }
+    }
+
+    func undo() {
+        if sharedUndo.canUndo { sharedUndo.undo() }
+        updateUndoState()
+    }
+
+    func redo() {
+        if sharedUndo.canRedo { sharedUndo.redo() }
+        updateUndoState()
+    }
+
+    // MARK: - Zoom crispness
+
+    private func scaleDidChange() {
+        let s = 1 / max(pdfView.scaleFactor, 0.05)
+        for o in overlays.values { o.markerScale = s }
+        scaleTask?.cancel()
+        scaleTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard !Task.isCancelled, let self else { return }
+            for id in self.displayed { if let o = self.overlays[id] { self.applyCanvasScale(o) } }
+        }
+    }
+
+    /// Re-renders visible ink at the zoomed pixel density (bounded memory per canvas).
+    func applyCanvasScale(_ o: PageOverlayView) {
+        let screen = container.window?.screen.scale ?? 2
+        let zoom = max(pdfView.scaleFactor, 1)
+        let area = max(o.bounds.width * o.bounds.height, 1)
+        let budget: CGFloat = 12_000_000                  // ~48 MB of backing pixels max
+        let maxScale = max(screen, sqrt(budget / area))
+        let s = min(screen * zoom, maxScale)
+        if abs(o.canvas.contentScaleFactor - s) > 0.01 { o.canvas.contentScaleFactor = s }
+    }
+
+    // MARK: - Long press → insert space menu
+
+    @objc func handleLongPress(_ g: UILongPressGestureRecognizer) {
+        guard g.state == .began else { return }
+        let pt = g.location(in: pdfView)
+        guard let page = pdfView.page(for: pt, nearest: false), let id = pageID(for: page) else { return }
+        let pp = pdfView.convert(pt, to: page)
+        let box = page.bounds(for: .cropBox)
+        let y = box.maxY - pp.y
+        guard y >= 0, y <= box.height else { return }
+        let win = pdfView.convert(pt, to: nil)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        spaceMenu = SpaceMenuRequest(pageID: id, overlayY: y,
+                                     point: CGPoint(x: win.x - rootOriginInWindow.x, y: win.y - rootOriginInWindow.y))
+    }
+
+    func longPressShouldBegin() -> Bool {
+        if tools.tool == .aiLasso { return false }
+        if TestMode.isUITest && tools.isDrawingTool { return false }   // finger draws under -uitest
+        return true
+    }
+}
+
+// MARK: - Delegates (nonisolated entry points hop to the main actor)
+
+extension EditorController: PDFPageOverlayViewProvider {
+    nonisolated func pdfView(_ view: PDFView, overlayViewFor page: PDFPage) -> UIView? {
+        MainActor.assumeIsolated { self.overlayView(for: page) }
+    }
+
+    nonisolated func pdfView(_ pdfView: PDFView, willDisplayOverlayView overlayView: UIView, for page: PDFPage) {
+        MainActor.assumeIsolated { self.overlayWillDisplay(overlayView) }
+    }
+
+    nonisolated func pdfView(_ pdfView: PDFView, willEndDisplayingOverlayView overlayView: UIView, for page: PDFPage) {
+        MainActor.assumeIsolated { self.overlayDidEnd(overlayView) }
+    }
+}
+
+extension EditorController: PKCanvasViewDelegate {
+    nonisolated func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+        MainActor.assumeIsolated { self.drawingDidChange(canvasView) }
+    }
+
+    nonisolated func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
+        MainActor.assumeIsolated { self.strokeDidEnd() }
+    }
+}
+
+extension EditorController: UIGestureRecognizerDelegate {
+    nonisolated func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                                       shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
+    }
+
+    nonisolated func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        MainActor.assumeIsolated { self.longPressShouldBegin() }
+    }
+}
+
+extension EditorController: UIPencilInteractionDelegate {
+    /// iOS 17.0–17.4.
+    nonisolated func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+        MainActor.assumeIsolated { self.handlePencilTap() }
+    }
+
+    @available(iOS 17.5, *)
+    nonisolated func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+        MainActor.assumeIsolated { self.handlePencilTap() }
+    }
+}
+
+extension EditorController: PDFDocumentDelegate {
+    /// Async find callback; may arrive off the main thread, so hop explicitly.
+    nonisolated func didMatchString(_ instance: PDFSelection) {
+        DispatchQueue.main.async { self.addMatch(instance) }
+    }
+}

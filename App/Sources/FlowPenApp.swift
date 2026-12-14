@@ -1,12 +1,18 @@
 import SwiftUI
 
 @main
+@MainActor
 struct FlowPenApp: App {
+    init() {
+        if TestMode.isUITest {
+            UITestSeeding.prepare()
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
-            Text("FlowPen")
-                .font(Theme.Font.display)
-                .accessibilityIdentifier("bootLabel")
+            RootView()
+                .tint(Theme.Colors.accent)
         }
     }
 }

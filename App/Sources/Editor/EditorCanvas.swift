@@ -1,0 +1,282 @@
+import SwiftUI
+import UIKit
+import PDFKit
+import PencilKit
+
+// MARK: - Ink storage
+
+/// Reads/writes `PKDrawing` files on a serial background queue (reads after writes stay consistent).
+final class InkStore {
+    let folder: URL
+    private let queue = DispatchQueue(label: "flowpen.editor.ink", qos: .userInitiated)
+
+    init(folder: URL) {
+        self.folder = folder
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    func url(for id: UUID) -> URL { folder.appendingPathComponent("\(id.uuidString).drawing") }
+
+    func load(_ id: UUID, completion: @escaping @MainActor (PKDrawing?) -> Void) {
+        let u = url(for: id)
+        queue.async {
+            let drawing = Self.read(u)
+            DispatchQueue.main.async { MainActor.assumeIsolated { completion(drawing) } }
+        }
+    }
+
+    /// Synchronous read; waits for pending writes first.
+    func loadSync(_ id: UUID) -> PKDrawing? {
+        let u = url(for: id)
+        return queue.sync { Self.read(u) }
+    }
+
+    /// nil data deletes the file (empty drawing).
+    func write(_ data: Data?, for id: UUID) {
+        let u = url(for: id)
+        queue.async {
+            if let data {
+                try? data.write(to: u, options: .atomic)
+            } else {
+                try? FileManager.default.removeItem(at: u)
+            }
+        }
+    }
+
+    func flush() { queue.sync {} }
+
+    private static func read(_ u: URL) -> PKDrawing? {
+        guard let data = try? Data(contentsOf: u) else { return nil }
+        return try? PKDrawing(data: data)
+    }
+}
+
+// MARK: - Canvas
+
+/// PKCanvasView that shares one undo manager across all pages so the toolbar's undo/redo work everywhere.
+final class InkCanvasView: PKCanvasView {
+    var pageID: UUID?
+    weak var sharedUndoManager: UndoManager?
+    /// True while the editor assigns a drawing loaded from disk (not a user edit).
+    var isLoadingDrawing = false
+
+    override var undoManager: UndoManager? { sharedUndoManager ?? super.undoManager }
+}
+
+/// Overlay PDFKit places on top of a page (page overlay coordinates: points, origin top-left,
+/// size = displayed crop box). Hosts the ink canvas and the AI margin markers.
+final class PageOverlayView: UIView {
+    let pageID: UUID
+    let canvas: InkCanvasView
+    var isLoaded = false
+    var onMarkerTap: ((UUID) -> Void)?
+
+    /// 1 / zoom, so markers keep a constant on-screen size.
+    var markerScale: CGFloat = 1 {
+        didSet { if abs(oldValue - markerScale) > 0.001 { setNeedsLayout() } }
+    }
+
+    private var markers: [MarginMarkerButton] = []
+    private var markerSignature = ""
+
+    init(pageID: UUID, undoManager: UndoManager) {
+        self.pageID = pageID
+        canvas = InkCanvasView(frame: .zero)
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        isOpaque = false
+        canvas.pageID = pageID
+        canvas.sharedUndoManager = undoManager
+        canvas.backgroundColor = .clear
+        canvas.isOpaque = false
+        canvas.isScrollEnabled = false
+        canvas.showsVerticalScrollIndicator = false
+        canvas.showsHorizontalScrollIndicator = false
+        canvas.contentInsetAdjustmentBehavior = .never
+        // Ink keeps its authored colors in dark mode (PencilKit would otherwise invert black ink).
+        canvas.overrideUserInterfaceStyle = .light
+        canvas.accessibilityIdentifier = "inkCanvas"
+        addSubview(canvas)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if canvas.frame != bounds { canvas.frame = bounds }
+        // 1 pt page edge at constant on-screen width (Theme v2: pages are outlined).
+        layer.borderColor = UIColor(Theme.Colors.pageEdge).resolvedColor(with: traitCollection).cgColor
+        layer.borderWidth = Theme.Line.rule * markerScale
+        layoutMarkers()
+    }
+
+    /// Let touches that hit nothing interactive fall through to the PDF view (scrolling).
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
+
+    // MARK: Markers
+
+    func setThreads(_ threads: [AIThread]) {
+        let signature = threads.map { "\($0.id)\($0.region.y)" }.joined(separator: "|")
+        guard signature != markerSignature else { return }
+        markerSignature = signature
+        markers.forEach { $0.removeFromSuperview() }
+        markers = threads.map { thread in
+            let b = MarginMarkerButton(threadID: thread.id, anchorY: CGFloat(thread.region.y))
+            b.addTarget(self, action: #selector(markerTapped(_:)), for: .touchUpInside)
+            addSubview(b)
+            return b
+        }
+        setNeedsLayout()
+    }
+
+    @objc private func markerTapped(_ sender: MarginMarkerButton) {
+        onMarkerTap?(sender.threadID)
+    }
+
+    private func layoutMarkers() {
+        let size = Theme.Size.marginMarker
+        var lastBottom: CGFloat = -.greatestFiniteMagnitude
+        for m in markers.sorted(by: { $0.anchorY < $1.anchorY }) {
+            let s = markerScale
+            m.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+            m.transform = CGAffineTransform(scaleX: s, y: s)
+            let visual = size * s
+            var y = max(m.anchorY, 0) + visual / 2
+            y = max(y, lastBottom + visual / 2 + 4 * s)            // avoid overlapping markers
+            y = min(y, bounds.height - visual / 2)
+            lastBottom = y + visual / 2
+            m.center = CGPoint(x: bounds.width - visual / 2 - 6 * s, y: y)
+        }
+    }
+
+    // MARK: Flash
+
+    /// Briefly outlines a region (after AI reveal).
+    func flash(region: CGRect) {
+        let layer = CAShapeLayer()
+        let r = region.insetBy(dx: -4, dy: -4)
+        layer.path = UIBezierPath(roundedRect: r, cornerRadius: 8).cgPath
+        layer.fillColor = EditorStyle.aiUIColor.withAlphaComponent(0.06).cgColor
+        layer.strokeColor = EditorStyle.aiUIColor.cgColor
+        layer.lineWidth = 2 * markerScale
+        layer.opacity = 0
+        self.layer.addSublayer(layer)
+        let anim = CAKeyframeAnimation(keyPath: "opacity")
+        anim.values = [0, 1, 0.25, 1, 0]
+        anim.keyTimes = [0, 0.2, 0.5, 0.7, 1]
+        anim.duration = 1.2
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { layer.removeFromSuperlayer() }
+        layer.add(anim, forKey: "flash")
+        CATransaction.commit()
+    }
+}
+
+/// Small sparkle badge at a page's right edge for an AI thread.
+final class MarginMarkerButton: UIControl {
+    let threadID: UUID
+    let anchorY: CGFloat
+
+    init(threadID: UUID, anchorY: CGFloat) {
+        self.threadID = threadID
+        self.anchorY = anchorY
+        let size = Theme.Size.marginMarker
+        super.init(frame: CGRect(x: 0, y: 0, width: size, height: size))
+        backgroundColor = UIColor(Theme.Colors.surface)
+        layer.cornerRadius = size / 2
+        layer.borderWidth = 0.5
+        layer.borderColor = UIColor(Theme.Colors.stroke).cgColor
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.08
+        layer.shadowRadius = 2
+        layer.shadowOffset = CGSize(width: 0, height: 1)
+
+        let config = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        let icon = UIImageView(image: UIImage(systemName: "sparkle", withConfiguration: config))
+        icon.tintColor = EditorStyle.aiUIColor
+        icon.contentMode = .center
+        icon.frame = bounds
+        icon.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        icon.isUserInteractionEnabled = false
+        addSubview(icon)
+
+        alpha = 0.7
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityIdentifier = "aiMarker"
+        accessibilityLabel = String(localized: "Open AI answer", table: "Editor")
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func hover(_ g: UIHoverGestureRecognizer) {
+        switch g.state {
+        case .began, .changed: alpha = 1
+        default: alpha = 0.7
+        }
+    }
+
+    /// Generous hit area (≥ 44pt on screen at fit zoom).
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -11, dy: -11).contains(point)
+    }
+}
+
+// MARK: - Blank pages
+
+/// Writing paper used for `.blank` pages (inserted solution space / blank pages): white with a faint dot grid.
+final class BlankPaperPage: PDFPage {
+    override func draw(with box: PDFDisplayBox, to context: CGContext) {
+        let r = bounds(for: box)
+        context.saveGState()
+        context.setFillColor(UIColor.white.cgColor)
+        context.fill(r)
+        context.setFillColor(UIColor(red: 0x1C / 255, green: 0x1E / 255, blue: 0x24 / 255, alpha: 0.10).cgColor)
+        let pitch: CGFloat = 24
+        let dot: CGFloat = 1.4
+        var y = r.minY + pitch / 2
+        while y < r.maxY {
+            var x = r.minX + pitch / 2
+            while x < r.maxX {
+                context.fillEllipse(in: CGRect(x: x - dot / 2, y: y - dot / 2, width: dot, height: dot))
+                x += pitch
+            }
+            y += pitch
+        }
+        context.restoreGState()
+    }
+}
+
+// MARK: - Container + representable
+
+/// Hosts the single PDFView and (while the AI lasso tool is active) the AI lasso capture view above it.
+final class EditorCanvasContainer: UIView {
+    let pdfView = PDFView(frame: .zero)
+    var lassoView: UIView?
+    var onLayout: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        addSubview(pdfView)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if pdfView.frame != bounds { pdfView.frame = bounds }
+        if let lassoView, lassoView.frame != bounds { lassoView.frame = bounds }
+        onLayout?()
+    }
+}
+
+struct EditorCanvasRepresentable: UIViewRepresentable {
+    let controller: EditorController
+
+    func makeUIView(context: Context) -> EditorCanvasContainer { controller.container }
+    func updateUIView(_ uiView: EditorCanvasContainer, context: Context) {}
+}

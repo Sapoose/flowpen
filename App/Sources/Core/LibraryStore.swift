@@ -78,7 +78,7 @@ final class LibraryStore: ObservableObject {
         if doc.isLocked { throw ImportError.locked }
 
         let id = UUID()
-        let dir = folder(for: id)
+        let dir = self.folder(for: id)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         try fm.createDirectory(at: inkFolder(for: id), withIntermediateDirectories: true)
         try fm.createDirectory(at: aiFolder(for: id), withIntermediateDirectories: true)

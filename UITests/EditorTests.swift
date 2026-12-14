@@ -1,0 +1,198 @@
+import XCTest
+
+/// Editor module UI tests. Screenshots are named NN-description for the integrator's visual review.
+final class EditorTests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchArguments = ["-uitest"]
+        app.launch()
+        let tile = element("notebookTile-Calculus Sample")
+        XCTAssertTrue(tile.waitForExistence(timeout: 20), "Sample notebook tile missing")
+        tile.tap()
+        XCTAssertTrue(element("pagePill").waitForExistence(timeout: 20), "Editor did not open")
+        resetDockToTopIfNeeded()
+        sleep(1)
+    }
+
+    // MARK: Helpers
+
+    private func element(_ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    private var canvas: XCUIElement {
+        let pdf = element("pdfView")
+        return pdf.exists ? pdf : app.windows.firstMatch
+    }
+
+    private func shot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+    }
+
+    /// Finger drag that PencilKit records as a stroke (-uitest enables `.anyInput` for drawing tools).
+    private func stroke(from a: (CGFloat, CGFloat), to b: (CGFloat, CGFloat)) {
+        point(a.0, a.1).press(forDuration: 0.05, thenDragTo: point(b.0, b.1))
+    }
+
+    private func pillValue() -> String {
+        (element("pagePill").value as? String) ?? ""
+    }
+
+    private func totalPages() -> Int {
+        Int(pillValue().split(separator: "/").last?.trimmingCharacters(in: .whitespaces) ?? "") ?? 0
+    }
+
+    private func waitForPill(prefix: String, timeout: TimeInterval = 5) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if pillValue().hasPrefix(prefix) { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        return false
+    }
+
+    private func dismissPopover() {
+        // Tap a neutral spot on the top bar area (popover dimming view swallows the tap).
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.03)).tap()
+        sleep(1)
+    }
+
+    private func resetDockToTopIfNeeded() {
+        let toolbar = element("toolbar")
+        guard toolbar.waitForExistence(timeout: 5) else { return }
+        if toolbar.frame.height > toolbar.frame.width {
+            element("toolbarGrabber").press(forDuration: 0.2,
+                                            thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)))
+            sleep(1)
+        }
+    }
+
+    // MARK: Tests
+
+    func test1_InkAndTools() throws {
+        shot("20-editor")
+
+        // Pen is the default tool (persisted tool options, tool itself always starts as pen).
+        stroke(from: (0.30, 0.40), to: (0.65, 0.42))
+        stroke(from: (0.30, 0.46), to: (0.55, 0.52))
+        stroke(from: (0.35, 0.56), to: (0.70, 0.50))
+        sleep(1)
+        XCTAssertTrue(element("undoButton").isEnabled, "Undo should be enabled after drawing")
+        shot("21-ink")
+
+        // Pen options popover.
+        element("tool-pen").tap()
+        XCTAssertTrue(element("penColor-2").waitForExistence(timeout: 3))
+        shot("22-pen-options")
+        element("penColor-2").tap()
+        element("penWidth-2").tap()
+        dismissPopover()
+        stroke(from: (0.30, 0.62), to: (0.65, 0.64))
+
+        // Highlighter.
+        element("tool-highlighter").tap()
+        stroke(from: (0.25, 0.30), to: (0.70, 0.30))
+        stroke(from: (0.25, 0.34), to: (0.60, 0.34))
+
+        // Eraser (partial), then stroke mode.
+        element("tool-eraser").tap()
+        stroke(from: (0.40, 0.38), to: (0.40, 0.66))
+        element("tool-eraser").tap()        // options
+        if element("eraserMode").waitForExistence(timeout: 3) {
+            let stroke = app.buttons["Stroke"]
+            if stroke.exists { stroke.tap() }
+            dismissPopover()
+        }
+        self.stroke(from: (0.55, 0.38), to: (0.55, 0.66))
+
+        // Undo / redo.
+        let undo = element("undoButton")
+        let redo = element("redoButton")
+        undo.tap()
+        undo.tap()
+        XCTAssertTrue(redo.isEnabled, "Redo should be enabled after undo")
+        redo.tap()
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    func test2_ScrollJumpThumbnails() throws {
+        // Hand mode: everything scrolls.
+        element("tool-hand").tap()
+        for _ in 0..<8 { canvas.swipeUp(velocity: .fast) }
+        sleep(1)
+        XCTAssertEqual(app.state, .runningForeground)
+        XCTAssertTrue(element("pagePill").exists)
+        shot("23-scrolled")
+        for _ in 0..<8 { canvas.swipeDown(velocity: .fast) }
+        sleep(1)
+        XCTAssertEqual(app.state, .runningForeground)
+
+        // Page pill jump.
+        element("pagePill").tap()
+        let field = element("pageJumpField")
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        field.typeText("10")
+        element("pageJumpGo").tap()
+        XCTAssertTrue(waitForPill(prefix: "10 /"), "Expected page 10, got \(pillValue())")
+        sleep(1)
+        shot("24-jump")
+
+        // Thumbnails.
+        element("thumbnailsButton").tap()
+        XCTAssertTrue(element("thumb-1").waitForExistence(timeout: 5))
+        sleep(2)                            // let background thumbnails render
+        shot("25-thumbnails")
+        element("thumb-3").tap()
+        XCTAssertTrue(waitForPill(prefix: "3 /"), "Expected page 3, got \(pillValue())")
+    }
+
+    func test3_Search() throws {
+        element("searchButton").tap()
+        let field = element("searchField")
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        field.typeText("derivative")
+        XCTAssertTrue(element("searchResult-0").waitForExistence(timeout: 10), "No search results for 'derivative'")
+        sleep(1)
+        shot("26-search")
+        element("searchResult-0").tap()
+        sleep(1)
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    func test4_InsertSpace() throws {
+        element("tool-hand").tap()
+        let before = totalPages()
+        point(0.5, 0.5).press(forDuration: 1.0)
+        XCTAssertTrue(element("space-medium").waitForExistence(timeout: 3), "Insert space menu did not appear")
+        element("space-medium").tap()
+        sleep(2)
+        let after = totalPages()
+        XCTAssertGreaterThan(after, before, "Page count should grow after inserting space")
+        shot("27-space")
+    }
+
+    func test5_DockLeft() throws {
+        let grabber = element("toolbarGrabber")
+        XCTAssertTrue(grabber.waitForExistence(timeout: 3))
+        grabber.press(forDuration: 0.2, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.5)))
+        sleep(1)
+        let toolbar = element("toolbar")
+        XCTAssertTrue(toolbar.frame.height > toolbar.frame.width, "Toolbar should be vertical when docked left")
+        XCTAssertLessThan(toolbar.frame.minX, 120)
+        shot("28-dock-left")
+        // Restore the default (top) dock for other runs.
+        element("toolbarGrabber").press(forDuration: 0.2,
+                                        thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)))
+        sleep(1)
+    }
+}

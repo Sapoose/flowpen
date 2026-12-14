@@ -1,0 +1,552 @@
+import SwiftUI
+import UIKit
+import Network
+
+/// What the student selected.
+struct AISelection: Equatable {
+    var pageID: UUID
+    /// Page overlay coordinates (see `AIPageProvider`).
+    var region: CGRect
+    var isFullPage: Bool
+}
+
+/// Lifecycle of the current answer.
+enum AIPhase: Equatable {
+    case idle
+    case thinking            // request sent, no token yet
+    case streaming
+    case done
+    case failed(AIFailure)
+}
+
+enum AIFailure: Equatable {
+    case offline
+    case quota(AIQuota?)
+    case server
+    case unauthorized
+    case notConfigured
+}
+
+/// Central state of the AI layer for one open notebook. Created by the editor, which sets `provider`.
+@MainActor
+final class AIController: ObservableObject, AISelectionHandling {
+
+    // MARK: Contract
+
+    weak var provider: AIPageProvider? {
+        didSet {
+            guard provider?.notebookID != loadedNotebookID else { return }
+            loadThreads()
+        }
+    }
+
+    @Published private(set) var isBusy = false
+
+    // MARK: Published UI state
+
+    @Published private(set) var selection: AISelection?
+    @Published var chipsVisible = false
+    @Published private(set) var answerVisible = false
+    @Published private(set) var thread: AIThread?
+    /// Streaming text of the answer in progress (flushed ≤ 10×/s).
+    @Published private(set) var liveText = ""
+    @Published private(set) var phase: AIPhase = .idle
+    /// Model tier that is answering / answered the latest turn.
+    @Published private(set) var model: String?
+    @Published private(set) var downgraded = false
+    @Published private(set) var isOffline = false
+    @Published private(set) var quota: AIQuota?
+    @Published private(set) var remaining: Int?
+    @Published private(set) var threads: [AIThread] = []
+    @Published var answerMode: AppSettings.AnswerMode
+    /// AI history sheet (presented by AIOverlay; the editor may also present AIHistoryView itself).
+    @Published var historyPresented = false
+    /// Bumped every time the chip set is (re)shown, to restart the stagger animation.
+    @Published private(set) var chipsGeneration = 0
+    /// Short pulse when the user tries to use AI while offline (banner shakes).
+    @Published private(set) var offlineNudge = 0
+
+    let speaker = AISpeaker()
+
+    // MARK: Private
+
+    private var loadedNotebookID: UUID?
+    private var streamTask: Task<Void, Never>?
+    private var flushTask: Task<Void, Never>?
+    private var buffer = ""
+    private var images: [UUID: AIImages] = [:]
+    private var pendingMode: String = AIQuickAction.solve.rawValue
+    private var pendingTier: String?
+    private var thumbCache = NSCache<NSString, UIImage>()
+    private let monitor = NWPathMonitor()
+
+    init() {
+        if TestMode.isUITest {
+            // Deterministic UI tests: start docked, default card position.
+            AppSettings.shared.answerMode = .panel
+            UserDefaults.standard.removeObject(forKey: "aiCardX")
+            UserDefaults.standard.removeObject(forKey: "aiCardY")
+            UserDefaults.standard.removeObject(forKey: "aiSheetExpanded")
+        }
+        answerMode = AppSettings.shared.answerMode
+        monitor.pathUpdateHandler = Self.pathHandler { [weak self] offline in self?.isOffline = offline }
+        monitor.start(queue: DispatchQueue(label: "flowpen.ai.path"))
+    }
+
+    /// Built outside the main actor: NWPathMonitor calls it on its own queue.
+    nonisolated private static func pathHandler(_ update: @escaping @MainActor (Bool) -> Void) -> (NWPath) -> Void {
+        return { path in
+            let offline = path.status != .satisfied
+            Task { @MainActor in update(offline) }
+        }
+    }
+
+    deinit {
+        monitor.cancel()
+        streamTask?.cancel()
+        flushTask?.cancel()
+    }
+
+    // MARK: AISelectionHandling
+
+    func didSelect(pageID: UUID, region: CGRect) {
+        guard region.width >= 4, region.height >= 4 else { return }
+        if isOffline { offlineNudge += 1; warn() }
+        selection = AISelection(pageID: pageID, region: region, isFullPage: false)
+        showChips()
+    }
+
+    func didRequestFullPage(pageID: UUID) {
+        if isOffline { offlineNudge += 1; warn() }
+        let size = provider?.pageSize(of: pageID) ?? CGSize(width: 612, height: 792)
+        selection = AISelection(pageID: pageID, region: CGRect(origin: .zero, size: size), isFullPage: true)
+        showChips()
+    }
+
+    func threads(on pageID: UUID) -> [AIThread] {
+        threads.filter { $0.pageID == pageID }
+    }
+
+    func open(threadID: UUID) {
+        guard let t = threads.first(where: { $0.id == threadID }) else { return }
+        cancelStream()
+        chipsVisible = false
+        thread = t
+        selection = AISelection(pageID: t.pageID, region: t.region.cgRect, isFullPage: t.isFullPage)
+        model = t.messages.last(where: { $0.role == .assistant })?.model
+        downgraded = false
+        liveText = ""
+        phase = t.messages.last?.role == .assistant ? .done : .idle
+        withAnimation(Theme.Motion.smooth) { answerVisible = true }
+    }
+
+    // MARK: Chips
+
+    private func showChips() {
+        speaker.stop()
+        chipsGeneration += 1
+        withAnimation(Theme.Motion.snappy) { chipsVisible = true }
+    }
+
+    func dismissChips() {
+        withAnimation(.easeOut(duration: 0.15)) { chipsVisible = false }
+        if !answerVisible { selection = nil }
+    }
+
+    // MARK: Actions
+
+    /// Starts a new thread on the current selection.
+    func run(_ action: AIQuickAction, question: String? = nil, tier: String? = nil) {
+        guard let sel = selection, let provider else { return }
+        cancelStream()
+        speaker.stop()
+        withAnimation(.easeOut(duration: 0.15)) { chipsVisible = false }
+
+        var t = AIThread(pageID: sel.pageID, region: CodableRect(sel.region), isFullPage: sel.isFullPage)
+        let q = question?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let userText = (action == .custom && !(q ?? "").isEmpty) ? q! : action.label
+        t.messages.append(AIMessage(role: .user, text: userText, mode: action.rawValue))
+        thread = t
+        liveText = ""
+        model = nil
+        downgraded = false
+        phase = .thinking
+        withAnimation(Theme.Motion.smooth) { answerVisible = true }
+
+        let threadID = t.id
+        let pageText = provider.pageText(sel.pageID)
+        let pageNumber = provider.pageNumber(of: sel.pageID)
+        let firstText = AIRequestBuilder.firstTurnText(action: action, pageNumber: pageNumber,
+                                                       isFullPage: sel.isFullPage, pageText: pageText,
+                                                       question: action == .custom ? q : (q?.isEmpty == false ? q : nil))
+        firstTexts[threadID] = firstText
+        pendingMode = action.rawValue
+        pendingTier = tier ?? defaultTier
+
+        streamTask = Task { [weak self] in
+            guard let self else { return }
+            guard let imgs = await AIRequestBuilder.makeImages(provider: provider, pageID: sel.pageID,
+                                                               region: sel.region, isFullPage: sel.isFullPage) else {
+                self.fail(.server); return
+            }
+            if Task.isCancelled { return }
+            self.images[threadID] = imgs
+            self.storeImages(imgs, for: threadID)
+            await self.stream()
+        }
+    }
+
+    /// Sends a follow-up question on the open thread.
+    func sendFollowup(_ text: String, display: String? = nil) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, var t = thread, !isStreaming else { return }
+        speaker.stop()
+        if case .failed = phase, t.messages.last?.role == .user { t.messages.removeLast() }
+        t.messages.append(AIMessage(role: .user, text: display ?? trimmed, mode: "followup"))
+        if display != nil { followupPrompts[t.messages[t.messages.count - 1].id] = trimmed }
+        thread = t
+        liveText = ""
+        phase = .thinking
+        pendingMode = "followup"
+        pendingTier = defaultTier
+        startStream()
+    }
+
+    func sendFollowup(_ f: AIFollowup) {
+        sendFollowup(f.prompt, display: f.label)
+    }
+
+    /// Re-answers the last question with Opus.
+    func strongerSolve() {
+        guard var t = thread, !isStreaming else { return }
+        if t.messages.last?.role == .assistant { t.messages.removeLast() }
+        guard let lastUser = t.messages.last, lastUser.role == .user else { return }
+        speaker.stop()
+        thread = t
+        liveText = ""
+        phase = .thinking
+        pendingMode = lastUser.mode == "followup" ? "followup" : (lastUser.mode ?? "solve")
+        pendingTier = TestMode.forcedTier ?? "opus"
+        startStream()
+    }
+
+    func retry() {
+        guard let t = thread, t.messages.last?.role == .user else { return }
+        if images[t.id] == nil && loadImages(for: t) == nil {
+            // Images never got made (e.g. a failed render): start the thread over.
+            let action = AIQuickAction.from(t.messages.first?.mode) ?? .solve
+            run(action, question: action == .custom ? t.messages.first?.text : nil, tier: pendingTier)
+            return
+        }
+        liveText = ""
+        phase = .thinking
+        startStream()
+    }
+
+    func cancel() {
+        cancelStream()
+        if phase == .thinking || phase == .streaming {
+            finishAnswer(stopReason: nil, cancelled: true)
+        }
+    }
+
+    func closeAnswer() {
+        cancelStream()
+        if phase == .streaming { finishAnswer(stopReason: nil, cancelled: true) }
+        speaker.stop()
+        withAnimation(Theme.Motion.smooth) { answerVisible = false }
+        selection = nil
+        phase = .idle
+    }
+
+    func toggleAnswerMode() {
+        withAnimation(Theme.Motion.smooth) {
+            answerMode = answerMode == .panel ? .card : .panel
+        }
+        AppSettings.shared.answerMode = answerMode
+    }
+
+    func copyAnswer() {
+        guard let text = thread?.messages.last(where: { $0.role == .assistant })?.text else { return }
+        UIPasteboard.general.string = text
+    }
+
+    func toggleSpeak() {
+        if speaker.isSpeaking { speaker.stop(); return }
+        guard let text = thread?.messages.last(where: { $0.role == .assistant })?.text else { return }
+        speaker.speak(markdown: text, language: AIL.answerLanguage)
+    }
+
+    func deleteThread(_ id: UUID) {
+        guard let t = threads.first(where: { $0.id == id }) else { return }
+        threads.removeAll { $0.id == id }
+        saveThreads()
+        let folder = aiFolder
+        for name in [t.cropFile, t.pageFile].compactMap({ $0 }) {
+            if let folder { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
+        }
+        images[id] = nil
+        if thread?.id == id { closeAnswer(); thread = nil }
+    }
+
+    /// History tap: scroll the editor to the region and reopen the answer.
+    func reveal(_ t: AIThread) {
+        provider?.reveal(pageID: t.pageID, region: t.isFullPage ? nil : t.region.cgRect)
+        open(threadID: t.id)
+    }
+
+    func refreshQuota() async {
+        do {
+            quota = try await AIClient.shared.fetchQuota()
+        } catch {
+            // Keep the cached value.
+        }
+    }
+
+    // MARK: Derived
+
+    var isStreaming: Bool { phase == .thinking || phase == .streaming }
+
+    var defaultTier: String? {
+        if let forced = TestMode.forcedTier { return forced }
+        let tier = AppSettings.shared.modelTier
+        return tier == .auto ? nil : tier.rawValue
+    }
+
+    /// Title for the answer header (chip name or the custom question).
+    var title: String {
+        guard let first = thread?.messages.first else { return "" }
+        if let a = AIQuickAction.from(first.mode), a != .custom { return a.label }
+        return first.text
+    }
+
+    /// Threads newest first.
+    var sortedThreads: [AIThread] { threads.sorted { $0.createdAt > $1.createdAt } }
+
+    var quotaLow: Bool {
+        if let q = quota, q.limitTotal > 0 { return q.fraction >= 0.9 }
+        if let r = remaining, let q = quota { return Double(r) <= Double(q.limitTotal) * 0.1 }
+        return false
+    }
+
+    func cropImage(for t: AIThread) -> UIImage? {
+        if let cached = thumbCache.object(forKey: t.id.uuidString as NSString) { return cached }
+        var img: UIImage?
+        if let data = images[t.id]?.crop { img = UIImage(data: data) }
+        if img == nil, let name = t.cropFile, let folder = aiFolder {
+            img = UIImage(contentsOfFile: folder.appendingPathComponent(name).path)
+        }
+        guard let full = img else { return nil }
+        let thumb = full.preparingThumbnail(of: CGSize(width: 168, height: 168 * full.size.height / max(1, full.size.width))) ?? full
+        thumbCache.setObject(thumb, forKey: t.id.uuidString as NSString)
+        return thumb
+    }
+
+    // MARK: Streaming
+
+    private var firstTexts: [UUID: String] = [:]
+    private var followupPrompts: [UUID: String] = [:]
+
+    private func startStream() {
+        cancelStream()
+        streamTask = Task { [weak self] in await self?.stream() }
+    }
+
+    private func cancelStream() {
+        streamTask?.cancel()
+        streamTask = nil
+        flushTask?.cancel()
+        flushTask = nil
+    }
+
+    private func stream() async {
+        guard let t = thread else { return }
+        if isOffline {
+            fail(.offline); return
+        }
+        guard let imgs = images[t.id] ?? loadImages(for: t) else { fail(.server); return }
+        isBusy = true
+        defer { isBusy = false }
+
+        var sendThread = t
+        for i in sendThread.messages.indices {
+            if let p = followupPrompts[sendThread.messages[i].id] { sendThread.messages[i].text = p }
+        }
+        let firstText = firstTexts[t.id] ?? fallbackFirstText(for: t)
+        let messages = AIRequestBuilder.messages(for: sendThread, images: imgs, firstText: firstText)
+        let body = AIRequestBuilder.body(mode: pendingMode, tier: pendingTier, pageInfo: pageInfo(for: t),
+                                         messages: messages)
+        buffer = ""
+        var stopReason: String?
+        do {
+            for try await event in AIClient.shared.ask(body: body) {
+                if Task.isCancelled { return }
+                switch event {
+                case let .meta(m, d, r):
+                    model = m
+                    downgraded = d
+                    remaining = r
+                    if let r, var q = quota {
+                        q.usedTotal = max(0, q.limitTotal - r)
+                        if m == "opus" { q.usedOpus += 1 }
+                        quota = q
+                    }
+                case .text(let s):
+                    buffer += s
+                    scheduleFlush()
+                case .stop(let r):
+                    stopReason = r
+                }
+            }
+            if Task.isCancelled { return }
+            finishAnswer(stopReason: stopReason, cancelled: false)
+        } catch is CancellationError {
+            return
+        } catch let e as AIError {
+            if Task.isCancelled { return }
+            switch e {
+            case .offline: fail(.offline)
+            case .quota(let q):
+                if let q { quota = q }
+                fail(.quota(q))
+            case .unauthorized: fail(.unauthorized)
+            case .notConfigured: fail(.notConfigured)
+            case .server: fail(.server)
+            }
+        } catch {
+            if Task.isCancelled { return }
+            fail(.server)
+        }
+    }
+
+    private func scheduleFlush() {
+        guard flushTask == nil else { return }
+        flushTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.flushTask = nil
+            self.liveText = self.buffer
+            if self.phase == .thinking { self.phase = .streaming }
+        }
+    }
+
+    private func finishAnswer(stopReason: String?, cancelled: Bool) {
+        flushTask?.cancel()
+        flushTask = nil
+        var text = buffer
+        if stopReason == "refusal" {
+            let note = AIL.t("I can't help with this one. Try circling a different part of the page, or ask in another way.")
+            text = text.isEmpty ? "_\(note)_" : text + "\n\n_\(note)_"
+        } else if stopReason == "max_tokens" {
+            text += "\n\n…"
+        }
+        guard var t = thread else { return }
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if cancelled { phase = .idle; liveText = ""; return }
+            fail(.server); return
+        }
+        t.messages.append(AIMessage(role: .assistant, text: text, mode: nil, model: model))
+        thread = t
+        liveText = ""
+        buffer = ""
+        phase = .done
+        upsert(t)
+        if !cancelled {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            if AppSettings.shared.speakAnswers { speaker.speak(markdown: text, language: AIL.answerLanguage) }
+        }
+    }
+
+    private func fail(_ f: AIFailure) {
+        flushTask?.cancel()
+        flushTask = nil
+        liveText = buffer
+        phase = .failed(f)
+        isBusy = false
+        if f == .offline { offlineNudge += 1 }
+        warn()
+    }
+
+    private func warn() {
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+    }
+
+    private func pageInfo(for t: AIThread) -> String {
+        var info = provider?.documentInfo ?? ""
+        if let n = provider?.pageNumber(of: t.pageID) {
+            info += info.isEmpty ? "Page \(n)" : " — page \(n)"
+        }
+        return info
+    }
+
+    private func fallbackFirstText(for t: AIThread) -> String {
+        let action = AIQuickAction.from(t.messages.first?.mode) ?? .custom
+        return AIRequestBuilder.firstTurnText(action: action, pageNumber: provider?.pageNumber(of: t.pageID),
+                                              isFullPage: t.isFullPage, pageText: provider?.pageText(t.pageID),
+                                              question: action == .custom ? t.messages.first?.text : nil)
+    }
+
+    // MARK: Persistence
+
+    private var aiFolder: URL? {
+        guard let id = provider?.notebookID ?? loadedNotebookID else { return nil }
+        return LibraryStore.shared.aiFolder(for: id)
+    }
+
+    private var threadsURL: URL? { aiFolder?.appendingPathComponent("threads.json") }
+
+    private func loadThreads() {
+        loadedNotebookID = provider?.notebookID
+        images = [:]
+        thumbCache.removeAllObjects()
+        guard let url = threadsURL, let data = try? Data(contentsOf: url),
+              let list = try? JSONDecoder.flowpen.decode([AIThread].self, from: data) else {
+            threads = []
+            return
+        }
+        threads = list
+    }
+
+    private func saveThreads() {
+        guard let folder = aiFolder, let url = threadsURL else { return }
+        let list = threads
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let data = try JSONEncoder.flowpen.encode(list)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            // Non-fatal: history just won't persist this time.
+        }
+    }
+
+    private func upsert(_ t: AIThread) {
+        var t = t
+        t.cropFile = t.cropFile ?? "\(t.id.uuidString)-crop.jpg"
+        if images[t.id]?.page != nil || t.pageFile != nil {
+            t.pageFile = t.pageFile ?? "\(t.id.uuidString)-page.jpg"
+        }
+        if thread?.id == t.id { thread = t }
+        if let i = threads.firstIndex(where: { $0.id == t.id }) { threads[i] = t } else { threads.append(t) }
+        saveThreads()
+    }
+
+    private func storeImages(_ imgs: AIImages, for id: UUID) {
+        guard let folder = aiFolder else { return }
+        let crop = folder.appendingPathComponent("\(id.uuidString)-crop.jpg")
+        let page = folder.appendingPathComponent("\(id.uuidString)-page.jpg")
+        DispatchQueue.global(qos: .utility).async {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? imgs.crop.write(to: crop, options: .atomic)
+            if let p = imgs.page { try? p.write(to: page, options: .atomic) }
+        }
+    }
+
+    private func loadImages(for t: AIThread) -> AIImages? {
+        guard let folder = aiFolder, let name = t.cropFile,
+              let crop = try? Data(contentsOf: folder.appendingPathComponent(name)) else { return nil }
+        let page = t.pageFile.flatMap { try? Data(contentsOf: folder.appendingPathComponent($0)) }
+        let imgs = AIImages(crop: crop, page: page)
+        images[t.id] = imgs
+        return imgs
+    }
+}

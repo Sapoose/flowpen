@@ -1,0 +1,210 @@
+/* FlowPen answer renderer. Tokens mirror docs/DESIGN.md §1-3. */
+/* Fallback tokens (Theme v2 "Study Paper"); Swift overrides them via setTheme() from Theme.swift. */
+:root {
+  --text-primary: #1B1915;
+  --text-secondary: #57524A;
+  --text-tertiary: #8C857A;
+  --accent: #2F3FD0;              /* AI line (Theme.Colors.aiLine): links, bullets, step numerals, graph */
+  --accent-soft: rgba(47, 63, 208, 0.07);
+  --ai: #2F3FD0;                  /* solid AI fill (Theme.Colors.ai): caret */
+  --surface: #FFFDF8;
+  --surface-sunken: #EDE8DC;
+  --stroke: #D6CDBA;              /* opaque 1 pt rule */
+  --danger: #C2412D;
+  --series-2: #57524A;
+  --series-3: #2E7D4F;
+  --series-4: #B7761C;
+  --code-bg: #EDE8DC;
+  --pad-x: 16px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text-primary: #EDEAE3;
+    --text-secondary: #A9A59D;
+    --text-tertiary: #75716A;
+    --accent: #8F9BFF;
+    --accent-soft: rgba(143, 155, 255, 0.14);
+    --ai: #5E6CF2;
+    --surface: #1A1A1C;
+    --surface-sunken: #151517;
+    --stroke: #323236;
+    --danger: #F07A64;
+    --series-2: #A9A59D;
+    --series-3: #5FC48A;
+    --series-4: #E8A94A;
+    --code-bg: #151517;
+  }
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+body {
+  font-family: -apple-system, "SF Pro Text", system-ui, "Helvetica Neue", sans-serif;
+  font-size: 17px;
+  line-height: 1.55;
+  color: var(--text-primary);
+  overflow-wrap: break-word;
+  -webkit-font-smoothing: antialiased;
+}
+body.compact { font-size: 16px; }
+#root { padding: 4px var(--pad-x) 20px; }
+
+/* Blocks */
+p { margin: 0 0 12px; }
+h1, h2, h3, h4 {
+  font-family: "New York", ui-serif, Georgia, serif;
+  font-weight: 600;
+  line-height: 1.3;
+  margin: 18px 0 8px;
+  letter-spacing: -0.01em;
+}
+h1 { font-size: 21px; }
+h2 { font-size: 19px; }
+h3, h4 { font-size: 17px; }
+.turn > :first-child, #live > :first-child { margin-top: 0; }
+strong { font-weight: 650; }
+a { color: var(--accent); text-decoration: none; }
+hr { border: none; height: 1px; background: var(--stroke); margin: 16px 0; }
+blockquote {
+  margin: 0 0 12px;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--stroke);
+  color: var(--text-secondary);
+}
+
+ul, ol { margin: 0 0 12px; padding-left: 0; }
+ul { list-style: none; }
+ul > li { position: relative; padding-left: 20px; margin: 0 0 6px; }
+ul > li::before {
+  content: "";
+  position: absolute; left: 6px; top: 0.68em;
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--text-tertiary);
+}
+/* Numbered steps: mono numerals "01" in the AI line colour, hanging in the gutter. */
+ol { list-style: none; }
+ol > li {
+  position: relative;
+  padding-left: 34px;
+  margin: 0 0 10px;
+}
+ol > li::before {
+  content: attr(data-n);
+  position: absolute; left: 0; top: 0.18em;
+  width: 26px;
+  color: var(--accent);
+  font: 600 13px/1.4 ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+li > p { margin-bottom: 6px; }
+li > ul, li > ol { margin-top: 6px; }
+
+code {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.88em;
+  background: var(--code-bg);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  padding: 12px 14px;
+  overflow-x: auto;
+  margin: 0 0 12px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+pre code { background: none; padding: 0; font-size: inherit; }
+
+table { border-collapse: collapse; margin: 0 0 12px; font-size: 15px; display: block; overflow-x: auto; }
+th, td { border-bottom: 1px solid var(--stroke); padding: 6px 10px; text-align: left; }
+th { font-weight: 600; color: var(--text-secondary); }
+
+/* Math */
+.katex { font-size: 1.08em; }
+.math-display {
+  display: block;
+  margin: 8px 0 14px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-align: center;
+  padding: 2px 0;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.math-display::-webkit-scrollbar { display: none; }
+.math-display .katex-display { margin: 0; }
+.math-error { color: var(--text-secondary); font-family: ui-monospace, "SF Mono", monospace; font-size: 0.9em; }
+
+/* Graph card */
+.fp-graph {
+  background: var(--surface-sunken);
+  border: 1px solid var(--stroke);
+  border-radius: 10px;
+  padding: 10px 10px 8px;
+  margin: 4px 0 14px;
+}
+.fp-graph canvas { display: block; width: 100%; height: 220px; }
+.fp-graph .legend {
+  display: flex; flex-wrap: wrap; gap: 4px 14px;
+  font-size: 13px; color: var(--text-secondary);
+  padding: 6px 4px 0;
+}
+.fp-graph .legend span::before {
+  content: ""; display: inline-block; width: 14px; height: 3px; border-radius: 2px;
+  background: var(--c); margin-right: 6px; vertical-align: middle;
+}
+.fp-graph.pending, .fp-graph.invalid {
+  height: 120px; display: flex; align-items: center; justify-content: center;
+  color: var(--text-tertiary); font-size: 13px;
+}
+
+/* Thread structure */
+.turn { margin-bottom: 8px; }
+.question {
+  display: inline-block;
+  max-width: 92%;
+  margin: 10px 0 12px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--stroke);
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+  font-size: 15px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+}
+.divider { height: 1px; background: var(--stroke); margin: 16px 0 6px; }
+#live.dim { opacity: 0.6; transition: opacity 0.2s ease-out; }
+
+/* Streaming caret: 8x8 solid AI-accent dot, breathing. */
+.caret {
+  display: inline-block;
+  width: 8px; height: 8px; border-radius: 50%;
+  margin-left: 4px; vertical-align: middle;
+  background: var(--ai);
+  animation: breathe 1.6s ease-in-out infinite alternate;
+}
+@keyframes breathe { from { opacity: 0.35; transform: scale(0.85); } to { opacity: 1; transform: scale(1.1); } }
+@media (prefers-reduced-motion: reduce) { .caret { animation: none; } }
+
+/* "New" capsule shown when the reader scrolled up during streaming. */
+#newBelow {
+  position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%);
+  border-radius: 8px;
+  padding: 6px 14px;
+  font: 600 13px ui-rounded, "SF Pro Rounded", -apple-system, sans-serif;
+  color: var(--accent);
+  border: 1px solid var(--stroke);
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(0,0,0,0.06), 0 4px 10px rgba(0,0,0,0.06);
+}
+#newBelow[hidden] { display: none; }

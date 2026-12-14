@@ -1,0 +1,286 @@
+/* FlowPen mini plotter: safe expression parser (no eval) + canvas function plot. */
+(function (global) {
+  "use strict";
+
+  // ---------- Expression parser ----------
+  var FUNCS = {
+    sin: Math.sin, cos: Math.cos, tan: Math.tan,
+    asin: Math.asin, acos: Math.acos, atan: Math.atan,
+    arcsin: Math.asin, arccos: Math.acos, arctan: Math.atan,
+    sinh: Math.sinh, cosh: Math.cosh, tanh: Math.tanh,
+    sqrt: Math.sqrt, abs: Math.abs, exp: Math.exp,
+    ln: Math.log, log: function (v) { return Math.log10(v); },
+    cot: function (v) { return 1 / Math.tan(v); },
+    sec: function (v) { return 1 / Math.cos(v); },
+    csc: function (v) { return 1 / Math.sin(v); },
+    floor: Math.floor, ceil: Math.ceil, round: Math.round,
+    sign: Math.sign
+  };
+  var CONSTS = { pi: Math.PI, e: Math.E };
+  var FUNC_NAMES = Object.keys(FUNCS).sort(function (a, b) { return b.length - a.length; });
+
+  function tokenize(src) {
+    var s = String(src)
+      .replace(/\*\*/g, "^")
+      .replace(/[·×]/g, "*")
+      .replace(/÷/g, "/")
+      .replace(/[−–]/g, "-")
+      .replace(/π/g, "pi")
+      .replace(/√/g, "sqrt")
+      .replace(/\\cdot|\\times/g, "*")
+      .replace(/\\(sin|cos|tan|ln|log|exp|sqrt|pi)/g, "$1")
+      .replace(/[{]/g, "(").replace(/[}]/g, ")")
+      .toLowerCase();
+    // Drop "y =", "f(x) =" prefixes.
+    s = s.replace(/^\s*[a-z]\s*(\(\s*x\s*\))?\s*=/, "");
+    var out = [], i = 0;
+    while (i < s.length) {
+      var c = s[i];
+      if (c === " " || c === "\t") { i++; continue; }
+      if (/[0-9.]/.test(c)) {
+        var m = /^(\d+\.?\d*|\.\d+)(e[+-]?\d+)?/.exec(s.slice(i));
+        if (!m) throw new Error("bad number");
+        out.push({ t: "num", v: parseFloat(m[0]) }); i += m[0].length; continue;
+      }
+      if (/[a-z]/.test(c)) {
+        var rest = s.slice(i), matched = null;
+        for (var k = 0; k < FUNC_NAMES.length; k++) {
+          if (rest.indexOf(FUNC_NAMES[k]) === 0) { matched = FUNC_NAMES[k]; break; }
+        }
+        if (matched) { out.push({ t: "fn", v: matched }); i += matched.length; continue; }
+        if (rest.indexOf("pi") === 0) { out.push({ t: "num", v: Math.PI }); i += 2; continue; }
+        if (c === "x") { out.push({ t: "x" }); i++; continue; }
+        if (c === "e") { out.push({ t: "num", v: Math.E }); i++; continue; }
+        throw new Error("unknown symbol " + c);
+      }
+      if ("+-*/^()".indexOf(c) >= 0) { out.push({ t: c }); i++; continue; }
+      if (c === "[") { out.push({ t: "(" }); i++; continue; }
+      if (c === "]") { out.push({ t: ")" }); i++; continue; }
+      if (c === "|") { out.push({ t: "|" }); i++; continue; }
+      throw new Error("unexpected " + c);
+    }
+    // Insert implicit multiplication: 2x, 2(x), (x)(x), x sin(x), 3pi, )x
+    var res = [];
+    for (var j = 0; j < out.length; j++) {
+      var a = res[res.length - 1], b = out[j];
+      if (a && endsOperand(a) && startsOperand(b)) res.push({ t: "*" });
+      res.push(b);
+    }
+    return res;
+  }
+  function endsOperand(tok) { return tok.t === "num" || tok.t === "x" || tok.t === ")"; }
+  function startsOperand(tok) { return tok.t === "num" || tok.t === "x" || tok.t === "(" || tok.t === "fn"; }
+
+  // Grammar: expr := term (('+'|'-') term)* ; term := unary (('*'|'/') unary)* ;
+  // unary := ('-'|'+') unary | power ; power := atom ('^' unary)? ; atom := num | x | fn atom | '(' expr ')' | '|' expr '|'
+  function parse(src) {
+    var toks = tokenize(src), p = 0, depth = 0;
+    function peek() { return toks[p]; }
+    function eat(t) { if (!toks[p] || toks[p].t !== t) throw new Error("expected " + t); return toks[p++]; }
+    function expr() {
+      if (++depth > 200) throw new Error("too deep");
+      var n = term();
+      while (peek() && (peek().t === "+" || peek().t === "-")) { var op = toks[p++].t; n = { op: op, a: n, b: term() }; }
+      depth--; return n;
+    }
+    function term() {
+      var n = unary();
+      while (peek() && (peek().t === "*" || peek().t === "/")) { var op = toks[p++].t; n = { op: op, a: n, b: unary() }; }
+      return n;
+    }
+    function unary() {
+      if (peek() && peek().t === "-") { p++; return { op: "neg", a: unary() }; }
+      if (peek() && peek().t === "+") { p++; return unary(); }
+      return power();
+    }
+    function power() {
+      var base = atom();
+      if (peek() && peek().t === "^") { p++; return { op: "^", a: base, b: unary() }; }
+      return base;
+    }
+    function atom() {
+      var tk = peek();
+      if (!tk) throw new Error("unexpected end");
+      if (tk.t === "num") { p++; return { num: tk.v }; }
+      if (tk.t === "x") { p++; return { x: true }; }
+      if (tk.t === "fn") {
+        p++;
+        var arg;
+        if (peek() && peek().t === "(") { p++; arg = expr(); eat(")"); }
+        else arg = power(); // sin x, sin 2x handled as sin(2)*x like most calculators? keep simple: sin x
+        // Allow sin^2(x) style: fn '^' n '(' ... ')'
+        return { fn: tk.v, a: arg };
+      }
+      if (tk.t === "(") { p++; var n = expr(); eat(")"); return n; }
+      if (tk.t === "|") { p++; var m = expr(); eat("|"); return { fn: "abs", a: m }; }
+      throw new Error("unexpected " + tk.t);
+    }
+    var tree = expr();
+    if (p !== toks.length) throw new Error("trailing input");
+    return tree;
+  }
+
+  function evaluate(n, x) {
+    if (n.num !== undefined) return n.num;
+    if (n.x) return x;
+    if (n.fn) return FUNCS[n.fn](evaluate(n.a, x));
+    switch (n.op) {
+      case "+": return evaluate(n.a, x) + evaluate(n.b, x);
+      case "-": return evaluate(n.a, x) - evaluate(n.b, x);
+      case "*": return evaluate(n.a, x) * evaluate(n.b, x);
+      case "/": return evaluate(n.a, x) / evaluate(n.b, x);
+      case "^": return Math.pow(evaluate(n.a, x), evaluate(n.b, x));
+      case "neg": return -evaluate(n.a, x);
+    }
+    return NaN;
+  }
+
+  function compile(src) {
+    var tree = parse(src);
+    return function (x) { var v = evaluate(tree, x); return isFinite(v) ? v : NaN; };
+  }
+
+  // ---------- Plot ----------
+  function cssVar(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  }
+  function niceStep(span, target) {
+    var raw = span / Math.max(1, target);
+    var mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    var f = raw / mag;
+    return (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * mag;
+  }
+  function fmt(v, step) {
+    if (Math.abs(v) < step / 1e6) return "0";
+    var d = Math.max(0, -Math.floor(Math.log10(step)));
+    return v.toFixed(Math.min(d, 4)).replace(/\.0+$/, "");
+  }
+  function range(arr, fallback) {
+    if (Array.isArray(arr) && arr.length === 2 && isFinite(+arr[0]) && isFinite(+arr[1]) && +arr[1] > +arr[0]) {
+      return [+arr[0], +arr[1]];
+    }
+    return fallback;
+  }
+
+  /** Builds a graph card element from the JSON spec. Throws on invalid specs. */
+  function buildGraph(spec, width) {
+    if (!spec || !Array.isArray(spec.functions)) throw new Error("no functions");
+    var fns = spec.functions.slice(0, 6).map(function (f) {
+      var expr = typeof f === "string" ? f : f.expr;
+      return { expr: expr, label: (f && f.label) || expr, fn: compile(expr) };
+    });
+    var xr = range(spec.x, [-10, 10]);
+    var N = 600;
+    var samples = fns.map(function (f) {
+      var pts = [];
+      for (var i = 0; i <= N; i++) { var x = xr[0] + (xr[1] - xr[0]) * i / N; pts.push([x, f.fn(x)]); }
+      return pts;
+    });
+    var yr = range(spec.y, null);
+    if (!yr) {
+      var ys = [];
+      samples.forEach(function (s) { s.forEach(function (p) { if (!isNaN(p[1])) ys.push(p[1]); }); });
+      (spec.points || []).forEach(function (pt) { if (isFinite(+pt.y)) ys.push(+pt.y); });
+      ys.sort(function (a, b) { return a - b; });
+      if (ys.length) {
+        var lo = ys[Math.floor(ys.length * 0.03)], hi = ys[Math.ceil(ys.length * 0.97) - 1];
+        if (hi - lo < 1e-9) { lo -= 1; hi += 1; }
+        var pad = (hi - lo) * 0.12; yr = [lo - pad, hi + pad];
+      } else yr = [-10, 10];
+    }
+
+    var card = document.createElement("div");
+    card.className = "fp-graph";
+    var canvas = document.createElement("canvas");
+    card.appendChild(canvas);
+    var dpr = global.devicePixelRatio || 2;
+    var W = Math.max(200, width - 20), H = 220;
+    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+    canvas.style.height = H + "px";
+    var ctx = canvas.getContext("2d");
+    ctx.scale(dpr, dpr);
+
+    var colors = [cssVar("--accent"), cssVar("--series-2"), cssVar("--series-3"), cssVar("--series-4")];
+    var textC = cssVar("--text-tertiary"), gridC = cssVar("--stroke"), primary = cssVar("--text-primary");
+    var L = 34, R = 10, T = 8, B = 22; // plot margins for labels
+    var pw = W - L - R, ph = H - T - B;
+    function sx(x) { return L + (x - xr[0]) / (xr[1] - xr[0]) * pw; }
+    function sy(y) { return T + (1 - (y - yr[0]) / (yr[1] - yr[0])) * ph; }
+
+    // Grid + ticks
+    ctx.font = "11px -apple-system, system-ui, sans-serif";
+    ctx.lineWidth = 1;
+    var xs = niceStep(xr[1] - xr[0], Math.max(4, Math.round(pw / 70)));
+    var ysS = niceStep(yr[1] - yr[0], Math.max(3, Math.round(ph / 45)));
+    ctx.strokeStyle = gridC; ctx.fillStyle = textC;
+    ctx.textAlign = "center"; ctx.textBaseline = "top";
+    for (var gx = Math.ceil(xr[0] / xs) * xs; gx <= xr[1] + 1e-9; gx += xs) {
+      var px = Math.round(sx(gx)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(px, T); ctx.lineTo(px, T + ph); ctx.stroke();
+      ctx.fillText(fmt(gx, xs), px, T + ph + 5);
+    }
+    ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    for (var gy = Math.ceil(yr[0] / ysS) * ysS; gy <= yr[1] + 1e-9; gy += ysS) {
+      var py = Math.round(sy(gy)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(L, py); ctx.lineTo(L + pw, py); ctx.stroke();
+      ctx.fillText(fmt(gy, ysS), L - 6, py);
+    }
+    // Axes
+    ctx.strokeStyle = textC; ctx.lineWidth = 1.2;
+    if (xr[0] <= 0 && xr[1] >= 0) { var ax = Math.round(sx(0)) + 0.5; ctx.beginPath(); ctx.moveTo(ax, T); ctx.lineTo(ax, T + ph); ctx.stroke(); }
+    if (yr[0] <= 0 && yr[1] >= 0) { var ay = Math.round(sy(0)) + 0.5; ctx.beginPath(); ctx.moveTo(L, ay); ctx.lineTo(L + pw, ay); ctx.stroke(); }
+
+    // Curves (clipped, break at gaps / asymptotes)
+    ctx.save();
+    ctx.beginPath(); ctx.rect(L, T, pw, ph); ctx.clip();
+    ctx.lineWidth = 2.5; ctx.lineJoin = "round"; ctx.lineCap = "round";
+    var spanY = yr[1] - yr[0];
+    samples.forEach(function (pts, k) {
+      ctx.strokeStyle = colors[k % colors.length];
+      ctx.beginPath();
+      var pen = false, prev = null;
+      pts.forEach(function (p) {
+        var y = p[1];
+        if (isNaN(y) || (prev !== null && Math.abs(y - prev) > spanY * 1.5)) { pen = false; prev = isNaN(y) ? null : y; if (isNaN(y)) return; }
+        var cy = Math.max(T - ph, Math.min(T + 2 * ph, sy(y)));
+        if (!pen) { ctx.moveTo(sx(p[0]), cy); pen = true; } else ctx.lineTo(sx(p[0]), cy);
+        prev = y;
+      });
+      ctx.stroke();
+    });
+    ctx.restore();
+
+    // Points
+    (spec.points || []).slice(0, 12).forEach(function (pt) {
+      var x = +pt.x, y = +pt.y;
+      if (!isFinite(x) || !isFinite(y)) return;
+      var px = sx(x), py = sy(y);
+      if (px < L - 1 || px > L + pw + 1 || py < T - 1 || py > T + ph + 1) return;
+      ctx.beginPath(); ctx.arc(px, py, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = colors[0]; ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = cssVar("--surface-sunken"); ctx.stroke();
+      if (pt.label) {
+        ctx.font = "600 12px -apple-system, system-ui, sans-serif";
+        ctx.fillStyle = primary; ctx.textBaseline = "bottom";
+        var label = String(pt.label).slice(0, 24);
+        var tw = ctx.measureText(label).width;
+        var left = px + 7 + tw > L + pw;
+        ctx.textAlign = left ? "right" : "left";
+        ctx.fillText(label, left ? px - 7 : px + 7, Math.max(T + 14, py - 4));
+      }
+    });
+
+    var legend = document.createElement("div");
+    legend.className = "legend";
+    fns.forEach(function (f, k) {
+      var s = document.createElement("span");
+      s.style.setProperty("--c", colors[k % colors.length]);
+      s.textContent = String(f.label).slice(0, 40);
+      legend.appendChild(s);
+    });
+    card.appendChild(legend);
+    return card;
+  }
+
+  global.FPPlot = { compile: compile, buildGraph: buildGraph };
+})(window);
