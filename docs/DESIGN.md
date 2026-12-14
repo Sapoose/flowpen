@@ -1,150 +1,193 @@
-# FlowPen — Design Spec v1
+# FlowPen — Design Spec v2 "Study Paper"
 
-iPadOS 17+, SwiftUI. Implement from this doc and `Theme.swift` (section 14). All values in pt.
+iPadOS 17+, SwiftUI. Implement from this doc and `App/Sources/Theme/Theme.swift` (section 14). All values in pt.
+**Portrait first.** Every screen is specified for portrait (iPad 11", 834 × 1194) first; landscape notes follow.
+Mockups (`docs/mockups/`): `library.png`, `editor-chips.png`, `editor-sheet.png`, `editor-card-dark.png`, `landscape-panel.png`, `app-icon.png` (+ `icon.svg`).
 
 ## 0. Visual direction
 
-- **Calm paper, quiet chrome.** The PDF is the hero. The chrome is warm off-white (dark: deep ink-blue graphite), sits on materials, and steps back.
-- **One accent, one magic.** UI accent is **Ink** (a deep indigo-blue). AI gets its own language, the **Flow gradient** (violet → blue → cyan), used *only* for AI surfaces, so "magic" is always easy to spot.
-- **Rounded, soft, tactile.** SF Rounded for the brand and numbers, SF Pro for reading. Continuous corners (`.continuous`) everywhere. Soft two-layer shadows, never hard lines.
-- **Motion is springy but brief.** Short springs, no bounce on content, a small bounce on tool selection only.
+FlowPen is a sibling of Waypoint (same studio): warm paper, ink-black type, crisp rules, editorial typography, one strong colour. Its own identity is **the study desk**: a textbook page, a fountain-pen nib, and a cobalt ink that only the AI uses.
+
+- **Paper, ink, rules.** Warm paper chrome (`#F5F1E8`), ink-black text and controls (`#1B1915`), and **opaque 1 pt rules** for every border and separator. Sections are separated by lines, not by blur or glow. Major section headers sit under a **2 pt ink rule** (editorial "newspaper" rule).
+- **Grounded, not floating.** Solid surfaces only — no `Material`/blur anywhere. Floating chrome (toolbar, chips tray, card, page pill) is a solid surface + 1 pt rule + a calm, short shadow. Tight radii (6–16), not pills and blobs.
+- **One colour: Cobalt = AI.** The UI accent is Ink (dark mode: Stone). The only saturated colour in the chrome is **Cobalt `#2F3FD0`**, and it means "AI" — selection outline, AI tools, AI stamp, default chip, AI answer accents. Never used for non‑AI UI. Notebook covers are the only other colour, and they are muted book-cloth tones.
+- **No gradients.** Not in the icon, wordmark, tiles, chips, borders or buttons. The single exception: an optional 2-stop shimmer (`ai → aiShimmer`) on the AI lasso stroke **while it is being drawn** (section 8).
+- **Editorial typography.** New York (`.serif`) for display titles, sheet titles and answer titles; SF Pro for reading and UI; SF Mono, uppercase, tracked, for eyebrows, stamps, tags and numbers.
+- **Motion is brief and damped.** Short springs, no bounce on content, minimal lift on tool selection.
+- **Dark mode** keeps the quality of v1: neutral graphite (no blue cast), rules at `#323236`, paper-white text, Cobalt lifted to `#5E6CF2` fills / `#8F9BFF` line-work. The PDF page stays paper (dimmed), never inverted.
+
+### AI identity (no gradients)
+1. **Colour:** `ai` (Cobalt) solid. Fills use `ai`; thin line-work on dark backgrounds uses `aiLine`; tinted backgrounds use `aiSoft`.
+2. **Glyph — "the Nib":** a fountain-pen nib (from the app icon). Custom SF Symbol template `flowpen.nib` (outline + `.fill` variants, exported from `icon.svg`). Used for the AI lasso tool, the AI stamp, margin markers and history. Fallback until the asset exists: `pencil.tip`.
+3. **Dashed outline:** AI selections are a 1.5 pt Cobalt dashed outline `[6, 4]`, radius 6, fill `aiSoft`. Human (normal) lasso selections stay ink, dash `[3, 3]`.
+4. **AI stamp:** small Cobalt label, radius 3, height 16–18, SF Mono 11 medium uppercase, tracking 0.8, white text, optional filled Nib 11 pt leading. Text: "AI", "SEÇİM / SELECTION". Modifier: `.aiStamp()`.
+5. **Model tag:** outlined (1 pt `rule`), radius 4, height 20, SF Mono 11 uppercase `textSecondary` — "SONNET", "OPUS", "HAIKU". Never coloured.
 
 ## 1. Color tokens (light / dark)
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
-| `canvas` | `#EFEDE8` | `#121418` | Editor background behind pages |
-| `bg` | `#F7F6F2` | `#0E1013` | Library background |
-| `surface` | `#FFFFFF` | `#1A1D23` | Cards, sheets, tiles |
-| `surfaceRaised` | `#FFFFFF` | `#22262E` | Popovers, toolbar (under material) |
-| `surfaceSunken` | `#ECEAE4` | `#16181D` | Search field, segmented track |
-| `stroke` | `#1C1E24` @ 8% | `#FFFFFF` @ 9% | Hairlines (0.5pt) |
-| `textPrimary` | `#1C1E24` | `#F2F1EE` | |
-| `textSecondary` | `#5E6270` | `#A3A7B3` | |
-| `textTertiary` | `#9296A3` | `#6C717E` | Dates, placeholders |
-| `accent` (Ink) | `#3B4FD8` | `#7D8CFF` | Buttons, selection, links |
-| `accentSoft` | `#3B4FD8` @ 12% | `#7D8CFF` @ 18% | Selected backgrounds |
-| `success` | `#2F9E6B` | `#4CC38A` | |
-| `warning` | `#D98A1F` | `#F2B04E` | Quota low, offline |
-| `danger` | `#D64545` | `#FF6B6B` | Delete, errors |
-| `pageShadow` | `#000000` @ 8% | `#000000` @ 45% | PDF page shadow |
+| `canvas` | `#EBE6DA` | `#0B0B0C` | Editor background behind pages |
+| `bg` | `#F5F1E8` | `#111112` | Library background, top bar, input fields |
+| `surface` | `#FFFDF8` | `#1A1A1C` | Cards, sheets, panel, chips |
+| `surfaceRaised` | `#FFFDF8` | `#222225` | Toolbar, popovers, tray, floating chrome |
+| `surfaceSunken` | `#EDE8DC` | `#151517` | Math blocks, graph blocks, segmented track |
+| `rule` (= legacy `stroke`) | `#D6CDBA` | `#323236` | **All** 1 pt borders and separators (opaque) |
+| `ruleSoft` | `#E6DFD0` | `#29292C` | Separators inside a group (between answer steps) |
+| `ruleStrong` | `#1B1915` | `#EDEAE3` | 2 pt section rules, "Cevap" box outline, selected tab underline |
+| `textPrimary` | `#1B1915` | `#EDEAE3` | |
+| `textSecondary` | `#57524A` | `#A9A59D` | |
+| `textTertiary` | `#8C857A` | `#75716A` | Dates, placeholders, eyebrows |
+| `accent` (Ink / Stone) | `#1B1915` | `#8A8478` | Primary buttons, active tool fill, links, `.tint` |
+| `onAccent` | `#FFFFFF` | `#FFFFFF` | Text on `accent` |
+| `accentSoft` | Ink @ 7% | Paper @ 10% | Pressed / selected backgrounds |
+| `ai` (Cobalt) | `#2F3FD0` | `#5E6CF2` | AI fills, AI icons, stamp, default chip |
+| `aiLine` | `#2F3FD0` | `#8F9BFF` | AI line-work on dark (outline, graph line, text button) |
+| `aiSoft` | Cobalt @ 7% | `#8F9BFF` @ 14% | AI tool group bg, selection fill |
+| `onAi` | `#FFFFFF` | `#FFFFFF` | Text on `ai` |
+| `aiShimmer` | `#7483FF` | `#C4CBFF` | 2nd stop of the lasso-drawing shimmer only |
+| `success` | `#2E7D4F` | `#5FC48A` | |
+| `warning` | `#B7761C` | `#E8A94A` | Quota low, offline |
+| `danger` | `#C2412D` | `#F07A64` | Delete, errors |
+| `pageShadow` | `#3A2E18` @ 10% | black @ 55% | PDF page shadow |
+| `pageEdge` | `#CFC6B3` | `#000000` | 1 pt PDF page outline |
+| `solutionPaper` | `#FFFEFA` | `#EEEAE1` | Inserted solution space / blank pages |
 
-**Flow gradient (AI)**: `#8B5CF6` (violet) → `#3B82F6` (blue) → `#22D3EE` (cyan). Same in both modes; in dark add +10% opacity glow. Never use it for non‑AI UI.
+On the PDF page itself (which is always paper), AI marks always use the **light** Cobalt `#2F3FD0` for contrast, in both modes.
 
-**Notebook tile colors (8)** — tile fill is a vertical gradient top→bottom (light / dark adjust only brightness):
+Legacy names `flowViolet`, `flowBlue`, `flowCyan`, `flowColors`, `flowGradient`, `flowAngular` all resolve to solid Cobalt.
 
-| Name | Top | Bottom | Dark top | Dark bottom |
+**Notebook covers (8)** — flat "book-cloth" fill + darker spine band. No gradient, no highlight.
+
+| Name | Fill | Spine | Dark fill | Dark spine |
 |---|---|---|---|---|
-| Ink | `#5A6CF0` | `#3B4FD8` | `#4A5AD0` | `#2F3FB0` |
-| Lagoon | `#2CC5C0` | `#149A9B` | `#22A6A2` | `#0F7C7D` |
-| Moss | `#7CC36A` | `#4E9A4A` | `#66A657` | `#3D7C3A` |
-| Sun | `#FFC94D` | `#F2A516` | `#E0AE3A` | `#C98510` |
-| Coral | `#FF8A70` | `#EE5D4A` | `#E0705A` | `#C24A3A` |
-| Rose | `#F27BAA` | `#D9518A` | `#D06690` | `#B03F70` |
-| Plum | `#A780F0` | `#7E57D6` | `#8D69D6` | `#6646B4` |
-| Slate | `#8D95A6` | `#5F6778` | `#737B8C` | `#4A5262` |
+| Ink | `#2D3A73` | `#232E5C` | `#35437F` | `#2A3566` |
+| Lagoon | `#1E6461` | `#17504D` | `#267370` | `#1D5B59` |
+| Moss | `#56683A` | `#45542E` | `#627646` | `#4E5E38` |
+| Sun (ochre) | `#C8902C` | `#A87724` | `#C8922E` | `#A67826` |
+| Coral (terracotta) | `#B5533A` | `#95432F` | `#BD5D44` | `#9C4B36` |
+| Rose | `#A44D6B` | `#873F58` | `#AE5976` | `#90485F` |
+| Plum | `#563E73` | `#45315D` | `#634A82` | `#503B69` |
+| Slate | `#4A525E` | `#3B424C` | `#57606C` | `#464D57` |
 
-Tile glyph: white @ 95%, SF Symbol `.font(.system(size: 34, weight: .semibold))`.
+Cover glyph: `TileColor.onFill` (`#F5F1E8`), SF Symbol `.font(.system(size: 34, weight: .light))`.
 
-**Pen colors (6)**: Black `#1C1E24` (dark mode renders `#F2F1EE` only if "invert ink" setting; default stays as authored), Ink Blue `#2F54EB`, Red `#E5484D`, Green `#30A46C`, Purple `#8E4EC6`, Orange `#F76B15`.
+**Pen colors (6)**: Black `#1B1915` (dark mode renders `#EDEAE3` only if "invert ink" setting; default stays as authored), Navy `#1F3478` (deliberately darker than Cobalt so student ink never reads as AI), Red `#D03B2F`, Green `#2C7A4B`, Purple `#6E3A96`, Orange `#E0661C`.
 **Pen widths (3)**: 1.5 / 3 / 5.5 pt (PencilKit `.pen` width).
-**Highlighter (5)**, alpha 0.35, PencilKit `.marker`, width 14 / 22 / 32: Yellow `#FFE45C`, Green `#7EF29A`, Blue `#7CC8FF`, Pink `#FF8FC7`, Orange `#FFB35C`.
+**Highlighter (5)**, alpha 0.35, PencilKit `.marker`, width 14 / 22 / 32: Yellow `#FFE15A`, Green `#9BE59A`, Blue `#8FCBF5`, Pink `#F7A1C8`, Orange `#FFB866`.
 
 ## 2. Typography
 
 | Token | Font | Size / weight | Use |
 |---|---|---|---|
-| `display` | SF Rounded | 34 bold | Library title "FlowPen"/"Kütüphane" |
-| `title` | SF Rounded | 22 semibold | Sheet titles |
-| `headline` | SF Pro | 17 semibold | Notebook title in editor, card titles |
+| `display` | New York (`.serif`) | 34 semibold (library title renders 44 via `.font(.system(size: 44, weight: .semibold, design: .serif))`, tracking −1) | Library title "Kütüphane"/"Library" |
+| `title` | New York | 22 semibold | Sheet titles, section headers ("Tüm defterler") |
+| `serifHeadline` | New York | 19 semibold | Answer title ("Adım adım"), empty-state title |
+| `headline` | SF Pro | 17 semibold | Notebook title in editor top bar |
 | `body` | SF Pro | 17 regular | AI answer body (line spacing 4) |
 | `callout` | SF Pro | 15 regular | Lists, settings rows |
-| `subhead` | SF Pro | 15 medium | Tile name |
+| `subhead` | SF Pro | 15 semibold | Notebook name under cover, button labels |
 | `footnote` | SF Pro | 13 regular | Dates, metadata |
-| `caption` | SF Rounded | 12 semibold | Chips, badges, page pill |
-| `mono` | SF Mono | 15 regular | Code / inline formulas fallback |
-| `number` | SF Rounded | 15 semibold, `.monospacedDigit()` | Page indicator, quota |
+| `caption` | SF Pro | 12 semibold | Small badges |
+| `chip` | SF Pro | 14 medium | Chips |
+| `eyebrow` | SF Mono | 11 medium, UPPERCASE, tracking 0.8 | Eyebrows ("FLOWPEN · PAZARTESİ, 14 ARALIK"), AI stamp, model tag, "CEVAP", graph labels |
+| `stepNumber` | SF Mono | 13 semibold | Answer step numerals "01" in `aiLine` |
+| `mono` | SF Mono | 15 regular | Code / inline formula fallback |
+| `number` | SF Mono | 14 medium | Page indicator "47 / 240", quota, counts |
 
-All support Dynamic Type via `relativeTo:`; cap with `.dynamicTypeSize(...DynamicTypeSize.xxxLarge)` on chrome (toolbar, pill, chips).
+All support Dynamic Type via `relativeTo:`; cap with `.dynamicTypeSize(...DynamicTypeSize.xxxLarge)` on chrome (toolbar, pill, chips, stamps).
 
-## 3. Spacing, radii, elevation
+## 3. Spacing, radii, lines, elevation
 
-- **Spacing scale**: 2, 4, 8, 12, 16, 20, 24, 32, 48. Screen margins: 24 (library), 16 (sheets). Grid gutter 20.
-- **Radii** (all `.continuous`): chip 10 / pill full capsule, button 12, field 12, tile 20, card 22, panel 24, sheet 28 (system), toolbar 22, PDF page 4.
+- **Spacing scale**: 2, 4, 8, 12, 16, 20, 24, 32, 48. Screen margins: 24 (library, portrait and landscape), 16–18 (sheets, panel). Grid gutter 20, row gap 28. Page gap 20.
+- **Radii** (all `.continuous`): stamp 3, page 2, cover 6 (spine side 3), chip 8, button 10, field 10, popover 14, card 14, toolbar 14, panel 16, sheet 18 (top corners only).
+- **Lines** (`Theme.Line`): every border and separator is **1 pt opaque `rule`** (use `.hairline(radius:)` / `.ruleBelow()`, never `Divider()` at 0.5 pt). Section rule 2 pt `ruleStrong`. AI outline 1.5 pt, dash `[6, 4]`.
 - **Touch targets**: min 44×44. Toolbar buttons 44×44 with 36×36 visible highlight.
-- **Shadows** (two layers, apply both):
-  - `low` (tiles, page pill): `black@6% r2 y1` + `black@6% r10 y4`
-  - `mid` (toolbar, chips, popovers): `black@8% r3 y1` + `black@10% r20 y8`
-  - `high` (floating AI card, drag state): `black@10% r4 y2` + `black@16% r36 y16`
-  - Dark mode: multiply opacity ×2.5 and add a 0.5pt `stroke` border instead of relying on shadow.
-- **Materials**: toolbar, page pill, chips → `.regularMaterial`; floating AI card → `.ultraThinMaterial` + `surface@55%` overlay for legibility; side panel → `surface` solid (reading comfort); sheets → system sheet background.
+- **Shadows** (calm; the rule does the separating):
+  - `low` (covers, small pills): `#3A2E18@5% r0.5 y1`
+  - `mid` (toolbar, chips tray, popovers, page pill): `#3A2E18@6% r0.5 y1` + `#3A2E18@7% r12 y4`
+  - `high` (floating AI card, drag state, sheet): `#3A2E18@7% r1 y1` + `#3A2E18@12% r28 y12`
+  - Dark mode: black, opacity ×3, and the 1 pt `rule` border is always present.
+- **No materials.** Toolbar, page pill, chips tray, floating card → `surfaceRaised`/`surface` solid + 1 pt `rule` (`.floatingChrome()`); side panel and sheet → `surface` solid; top bar → `bg` solid with a 1 pt bottom rule.
 
 ## 4. Motion & haptics
 
 | Token | Value | Use |
 |---|---|---|
-| `snappy` | `.spring(response: 0.28, dampingFraction: 0.86)` | Tool select, chip appear, toggles |
-| `smooth` | `.spring(response: 0.42, dampingFraction: 0.9)` | Panels, sheets, re-dock |
-| `bouncy` | `.spring(response: 0.35, dampingFraction: 0.68)` | Active tool icon lift only |
+| `snappy` | `.spring(response: 0.28, dampingFraction: 0.88)` | Tool select, chip appear, toggles |
+| `smooth` | `.spring(response: 0.42, dampingFraction: 0.92)` | Panels, sheets, re-dock, tray → sheet morph |
+| `bouncy` | `.spring(response: 0.32, dampingFraction: 0.78)` | Active tool icon lift only |
 | `fade` | `.easeOut(duration: 0.18)` | Opacity changes |
-| `flow` | `.linear(duration: 2.4).repeatForever(autoreverses: false)` | AI gradient phase |
-| `breathe` | `.easeInOut(duration: 1.6).repeatForever(autoreverses: true)` | AI thinking glow |
+| `flow` | `.linear(duration: 2.4).repeatForever(autoreverses: false)` | Lasso shimmer phase; selection dash march |
+| `breathe` | `.easeInOut(duration: 1.6).repeatForever(autoreverses: true)` | AI thinking (outline opacity, dots) |
 
-Haptics (`UIImpactFeedbackGenerator` / `.sensoryFeedback` on iOS 17):
-- Tool change: `.selection`. Toolbar re-dock snap: `.impact(weight: .medium)`. AI lasso closed: `.impact(flexibility: .soft, intensity: 0.7)`. Answer finished: `.success`. Error / quota: `.warning`. Delete confirm: `.impact(weight: .heavy)`.
-- Respect Reduce Motion: replace `flow`/`breathe` with static gradient + 0.6→1 opacity fade; springs → `fade`.
+Haptics (`.sensoryFeedback` on iOS 17):
+- Tool change: `.selection`. Toolbar re-dock snap: `.impact(weight: .medium)`. AI lasso closed: `.impact(flexibility: .soft, intensity: 0.7)`. Answer finished: `.success`. Error / quota: `.warning`. Delete confirm: `.impact(weight: .heavy)`. Sheet detent change: `.selection`.
+- Respect Reduce Motion: no shimmer, no dash march (static dashes), `breathe` → 0.6→1 opacity fade once; springs → `fade`.
 
-## 5. Library (home)
+## 5. Library (home) — `library.png`
 
-Layout: `NavigationSplitView` — sidebar (subjects) + detail (grid). Portrait: sidebar collapses (`.automatic`), and a horizontal **filter chip row** appears under the title instead.
+Layout: `NavigationSplitView` — sidebar (subjects) + detail (grid). **Portrait (primary):** sidebar collapsed (`.automatic`, toggled by `sidebar.left` at top-left), and a horizontal **subject tab row** appears under the search field. **Landscape:** sidebar visible, tab row hidden.
 
-- **Sidebar** (`.listStyle(.sidebar)`, bg `bg`): "All Notebooks" `books.vertical`, "Recent" `clock`, then Subjects (user folders), each with a 10pt color dot; "New Subject" `plus` row at bottom (`textSecondary`). Selected row: `accentSoft` fill, radius 10.
-- **Header**: large title (`display`), right side: sort menu (`arrow.up.arrow.down`, only "Recent" for v1, shown disabled-label), and **Import PDF** primary button: capsule, `accent` fill, white `subhead` text, icon `plus`, height 40, padding h16, shadow `low`. Label: "PDF İçe Aktar" / "Import PDF".
-- **Search**: `.searchable(placement: .toolbar)`; field bg `surfaceSunken`, radius 12; placeholder "Defterlerde ara" / "Search notebooks". Live filters by name.
-- **Grid**: `LazyVGrid(.adaptive(minimum: 180, maximum: 220), spacing: 20)`, sorted by lastOpened desc.
-- **Notebook card** (width ≈ 200):
-  - Cover tile: aspect 3:4, radius 20, color gradient fill, SF Symbol centered, subtle top highlight (white@18% linear to clear, top 40%), shadow `low`. Bottom-right inside tile: page count badge — capsule, black@22%, white `caption`, "240 s." / "240 pp".
-  - Below (spacing 8): name `subhead` `textPrimary` 2 lines; date `footnote` `textTertiary` relative ("Dün", "2 sa önce" / "Yesterday", "2h ago" via `RelativeDateTimeFormatter`).
-  - Press: scale 0.97 with `snappy`. Opening: `matchedTransitionSource`-style zoom (iOS 18: `.navigationTransition(.zoom)`; iOS 17: crossfade + scale 0.96→1).
-- **Context menu** (`.contextMenu` with preview = enlarged tile):
+- **Nav row** (48): leading `sidebar.left`; trailing sort menu `arrow.up.arrow.down` (only "Son açılan / Recently opened" for v1) and `ellipsis`. Icons 20–22, `textPrimary`.
+- **Header** (margins 24): eyebrow "FLOWPEN · PAZARTESİ, 14 ARALIK" (`eyebrow`, `textTertiary`); below it the title "Kütüphane" / "Library" (New York 44 semibold, tracking −1). Trailing, baseline-aligned: **Import PDF** primary button — radius 10, height 42, `accent` fill, `onAccent` `subhead`, leading `plus` 16 bold, padding h16, no shadow. Label: "PDF İçe Aktar" / "Import PDF".
+- **Search**: full width, 20 below header; height 42, radius 10, `surface` fill, 1 pt `rule` border; `magnifyingglass` `textTertiary`; placeholder "Defterlerde ara" / "Search notebooks". (`.searchable` in landscape toolbar; portrait uses this inline field bound to the same query.) Live filters by name.
+- **Subject tabs** (portrait): height 44, items spaced 22, `callout` 15; "Tümü / All", "Son açılanlar / Recent", then subjects each with an 8×8 colour square (radius 2) in the subject's cover colour. Selected: `textPrimary` semibold + 2 pt `ruleStrong` underline sitting on the row's 1 pt `rule` baseline. Horizontally scrollable.
+- **Sidebar** (landscape, `.listStyle(.sidebar)`, bg `bg`, trailing 1 pt `rule`): "Tüm defterler / All Notebooks" `books.vertical`, "Son açılanlar / Recent" `clock`, then Subjects with 8 pt colour squares; "Yeni konu / New Subject" `plus` row at bottom (`textSecondary`). Selected row: `accentSoft` fill, radius 8, `textPrimary` semibold.
+- **Section header**: 28 below tabs, 2 pt `ruleStrong` rule, 10 below: "Tüm defterler" (`title`, New York 22) + count "12 defter" (`number`, `textTertiary`), trailing "Sıralama: **Son açılan**" `footnote`.
+- **Grid**: `LazyVGrid(.adaptive(minimum: 170, maximum: 220), spacing: 20)`, row spacing 28 → **4 columns in portrait**, 4 in landscape (detail column). Sorted by lastOpened desc.
+- **Notebook cover** (book-cloth):
+  - Aspect 3:4, corners 3 (spine side) / 6, flat `fill`, shadow `low`.
+  - Spine: 13 pt band in `spine` at the leading edge, with a 1 pt `onFill`@22% line on its trailing edge.
+  - Blind-stamp frame: 1 pt `onFill`@30% rectangle inset 10 (leading inset 23), radius 2.
+  - Glyph centered (slightly above middle), `onFill`, 34 pt light.
+  - Page count bottom-right inside the frame: `eyebrow` "240 S." / "240 PP", `onFill`@75%, sitting above a 1 pt `onFill`@30% rule.
+  - Below (spacing 11): name `subhead` `textPrimary` 2 lines; meta row `footnote` `textTertiary`: relative date ("Dün", "2 sa önce" / "Yesterday", "2h ago" via `RelativeDateTimeFormatter`) · `number` 12 "s. 47" (last page). If the notebook has AI questions: trailing filled Nib 13 + count in `ai`.
+  - Press: scale 0.97 with `snappy`. Opening: `matchedTransitionSource` zoom (iOS 18: `.navigationTransition(.zoom)`; iOS 17: crossfade + scale 0.96→1).
+- **Context menu** (`.contextMenu` with preview = enlarged cover):
   `pencil` Rename/Yeniden adlandır · `paintpalette` Color & Icon/Renk ve simge · `folder` Move to Subject/Konuya taşı · `square.and.arrow.up` Export PDF/PDF dışa aktar · Divider · `trash` Delete/Sil (role `.destructive`, confirm alert).
-- **Color & Icon sheet** (`.presentationDetents([.medium])`): live preview tile 120pt top; 8 color swatches (36pt circles, selected = 3pt `accent` ring offset 3); icon grid 6 columns, 48pt cells, radius 12, selected `accentSoft`. Icons: `book.closed`, `function`, `atom`, `flask`, `leaf`, `globe.europe.africa`, `text.book.closed`, `character.book.closed`, `brain.head.profile`, `chart.xyaxis.line`, `building.columns`, `music.note`, `paintbrush.pointed`, `laptopcomputer`, `stethoscope`, `scalemass`, `pencil.and.ruler`, `graduationcap`.
-- **Empty state**: centered, max width 360. Illustration: three stacked tiles (Plum, Ink, Lagoon) rotated −8°, 0°, 8°, 72×96 each. Title `title`: "Henüz defter yok" / "No notebooks yet". Body `callout` `textSecondary`: "Bir PDF içe aktar, kalemle çalışmaya başla." / "Import a PDF and start studying with your Pencil." Button: Import PDF (same as header). Also accept drag-and-drop (`.dropDestination(for: URL.self)`) — on hover, grid border dashes 2pt `accent`, radius 24.
+- **Color & Icon sheet** (`.presentationDetents([.medium])`, title `title`): live preview cover 120 top; 8 colour swatches (36 circles, flat fill, selected = 2 pt `ruleStrong` ring offset 3); icon grid 6 columns, 48 cells, radius 10, 1 pt `rule` border, selected `accentSoft` + 1 pt `ruleStrong`. Icons: `book.closed`, `function`, `atom`, `flask`, `leaf`, `globe.europe.africa`, `text.book.closed`, `character.book.closed`, `brain.head.profile`, `chart.xyaxis.line`, `building.columns`, `music.note`, `paintbrush.pointed`, `laptopcomputer`, `stethoscope`, `scalemass`, `pencil.and.ruler`, `graduationcap`.
+- **Empty state**: centered, max width 360. Illustration: three stacked covers (Plum, Ink, Lagoon) rotated −8°, 0°, 8°, 72×96 each, flat with spine. Title `serifHeadline`: "Henüz defter yok" / "No notebooks yet". Body `callout` `textSecondary`: "Bir PDF içe aktar, kalemle çalışmaya başla." / "Import a PDF and start studying with your Pencil." Button: Import PDF (same as header). Also accept drag-and-drop (`.dropDestination(for: URL.self)`) — on hover, grid area shows a 2 pt dashed `accent` outline `[8, 6]`, radius 16.
 
-## 6. Notebook editor
+## 6. Notebook editor — `editor-chips.png`
 
-- **Canvas**: `canvas` color, pages centered, max page width = min(container − 64, 900). Page gap 16. Page: radius 4, shadow `pageShadow r16 y4`. Continuous vertical scroll (PDFView `.singlePageContinuous` + PencilKit overlay per page). Pinch zoom 0.75–4×.
-- **Top bar**: no system nav bar; custom 56pt bar overlaid on canvas with `.regularMaterial` that fades in only when scrolled > 8pt (otherwise transparent). Always visible (never auto-hides).
-  - Left: `chevron.left` (44 target) + title `headline`, tap title → rename inline.
-  - Right (spacing 4): `magnifyingglass` search, `square.grid.2x2` thumbnails, `sparkles.rectangle.stack` AI history, `ellipsis.circle` more. Icons 18pt medium, `textSecondary`; pressed → `accentSoft` circle 36.
+- **Canvas**: `canvas` colour, pages centered, page width = min(container − 64, 900) (portrait 11": 770). Page gap 20. Page: radius 2, **1 pt `pageEdge` outline**, shadow `pageShadow r18 y6` (light) / none (dark). In dark mode the page renders at 84% brightness (overlay black @ 16%), never inverted. Continuous vertical scroll (PDFView `.singlePageContinuous` + PencilKit overlay per page). Pinch zoom 0.75–4×.
+- **Top bar** (52): solid `bg`, 1 pt `rule` bottom border, always visible.
+  - Left: `chevron.left` (44 target, `textPrimary`) + title `headline` (tap → inline rename) + subject tag (outlined model-tag style, e.g. "MATEMATİK").
+  - Right (44 targets): `magnifyingglass` search, `square.grid.2x2` thumbnails, **AI history** `bubble.left.and.text.bubble.right` in `aiLine` with a 7×7 Cobalt square badge (radius 2, 1.5 pt `bg` ring) when the page has questions, `ellipsis.circle` more. Icons 20 regular, `textSecondary`; pressed → `accentSoft` rounded rect 36, radius 9.
   - More menu: `square.and.arrow.up` Export PDF / PDF dışa aktar · `doc.badge.plus` Insert blank page / Boş sayfa ekle · `gearshape` Settings / Ayarlar.
-- **Floating toolbar** (horizontal when docked top, vertical when left/right):
-  - Container: `.regularMaterial`, radius 22, 0.5pt `stroke` border, shadow `mid`, padding 6, item spacing 2. Top dock: centered, 12pt below top bar. Left/right dock: vertically centered, 12pt from edge.
-  - Order: `hand.raised` Hand · `pencil.tip` Pen · `highlighter` Highlighter · `eraser` Eraser (stroke mode: `eraser.line.dashed`) · `lasso` Lasso · divider · **AI lasso** `wand.and.sparkles` · **AI page** `sparkles` · divider · `arrow.uturn.backward` Undo · `arrow.uturn.forward` Redo.
-  - Item 44×44, icon 20pt. Pen/highlighter icon tinted with current color (`.symbolRenderingMode(.palette)`), plus a 4pt current-color dot under (horizontal) or beside (vertical) the icon.
-  - Active tool: 36×36 `accentSoft` rounded-rect (radius 12) behind, icon `accent`, `bouncy` lift (offset −1, scale 1.06). AI tools when active: background is the Flow gradient @ 18% with icon filled by gradient (`.foregroundStyle(Theme.flowGradient)`).
+- **Floating toolbar** (horizontal when docked top — **default in portrait** — vertical when left/right):
+  - Container: `.floatingChrome(radius: 14)` (solid `surfaceRaised`, 1 pt `rule`, shadow `mid`), padding 4, item spacing 0. Top dock: centered, 12 below the top bar. Left/right dock: vertically centered, 12 from edge.
+  - Order: grabber · `hand.raised` Hand · `pencil.tip` Pen · `highlighter` Highlighter · `eraser` Eraser (stroke mode: `eraser.line.dashed`) · `lasso` Lasso · 1 pt rule · **AI group** [`flowpen.nib` AI lasso · `text.viewfinder` AI page] · 1 pt rule · `arrow.uturn.backward` Undo · `arrow.uturn.forward` Redo.
+  - Separators: 1 pt `rule`, 28 long. The **AI group** sits on an `aiSoft` rounded rect (radius 11) and its icons are `aiLine` — the AI tools are visibly their own section.
+  - Item 44×44, icon 20. Pen/highlighter: icon `textPrimary` plus a 5 pt current-colour dot under (horizontal) / beside (vertical) the icon, with a 1 pt `surfaceRaised` ring.
+  - Active tool: 36×36 **solid `accent` square** (radius 9), icon `onAccent`, `bouncy` lift (offset −1, scale 1.04). **Active AI tool:** same square in solid `ai`, icon `onAi`. No gradient, no glow.
   - Undo/Redo disabled: opacity 0.3.
-  - **Re-dock**: long-press 0.3s on toolbar (or drag its 24×4 grabber capsule, `textTertiary`, at leading end) → lifts (scale 1.03, shadow `high`), follows finger; three ghost dock targets appear (dashed 1.5pt `accent`@40% outlines at top/left/right). Release snaps to nearest by `smooth`, haptic medium. Persist in `@AppStorage("toolbarDock")`.
-- **Tool options tray** (tap active tool again): popover anchored to tool, arrow edge toward toolbar, `.presentationCompactAdaptation(.popover)`. Content padding 12, bg `surfaceRaised`, radius 18.
-  - Pen: row of 6 color swatches (30pt circles, selected: 2pt white inner ring + 2pt color outer ring), divider, 3 width options shown as horizontal line samples (40×28 cells, selected `accentSoft`).
-  - Highlighter: 5 swatches (drawn as rounded rect 30×18 at 35% alpha), 3 widths.
+  - **Re-dock**: long-press 0.3 s on toolbar (or drag its 3×22 grabber, `rule` colour, at the leading end) → lifts (scale 1.02, shadow `high`), follows finger; three ghost dock targets appear (1.5 pt dashed `textTertiary` outlines `[6, 4]`, radius 14 at top/left/right). Release snaps to nearest with `smooth`, haptic medium. Persist in `@AppStorage("toolbarDock")`. Portrait default: top. Landscape default: top (left/right available).
+- **Tool options tray** (tap active tool again): popover anchored to tool, arrow edge toward toolbar, `.presentationCompactAdaptation(.popover)`. Content padding 12, bg `surfaceRaised`, radius 14, 1 pt `rule`.
+  - Pen: row of 6 colour swatches (30 circles, selected: 2 pt `surfaceRaised` inner ring + 2 pt `ruleStrong` outer ring), 1 pt rule, 3 width options shown as horizontal line samples (40×28 cells, radius 8, selected `accentSoft` + 1 pt `ruleStrong`).
+  - Highlighter: 5 swatches (rounded rect 30×18 at 35% alpha), 3 widths.
   - Eraser: segmented "Kısmi / Partial" (`eraser`) | "Çizgi / Stroke" (`eraser.line.dashed`); toggle "Kalemine dön / Return to pen" (auto-return after one erase gesture).
   - Lasso/Hand: no tray.
-- **Page indicator pill**: bottom-right, 20pt insets. Capsule, `.regularMaterial`, shadow `low`, height 32, h-padding 12, `number` font: "12 / 240" (current `textPrimary`, "/ 240" `textTertiary`). Fades to 40% opacity after 2s idle, 100% while scrolling. Tap → morphs (`smooth`, matched geometry) into a 120pt-wide field with numeric keypad, "Git / Go" return key; invalid → shake (3 × 6pt, 0.3s) + warning haptic.
+- **Page indicator pill**: bottom-right, 20 insets. Radius 8, height 30, h-padding 11, `.floatingChrome(radius: 8)`, `number`: "47 / 240" (current `textPrimary`, "/ 240" `textTertiary`). Fades to 40% after 2 s idle, 100% while scrolling. Hidden while the portrait chips tray or answer sheet is up. Tap → morphs (`smooth`, matched geometry) into a 120-wide field with numeric keypad, "Git / Go" return key; invalid → shake (3 × 6 pt, 0.3 s) + warning haptic.
+- **Landscape**: identical chrome; the canvas narrows when the side panel is open (section 9).
 
 ## 7. Thumbnails sheet
 
-`.sheet` with `.presentationDetents([.large])`, title `title` "Sayfalar" / "Pages", close `xmark` (circle button 30, `surfaceSunken`). `LazyVGrid(.adaptive(minimum: 132), spacing: 16)`. Thumb: page render, radius 6, shadow `low`; label `caption` `textSecondary` below. Current page: 2.5pt `accent` border + label `accent`. Pages with AI questions show an 8pt Flow-gradient dot top-right. Tap → dismiss + scroll with `smooth`. Pinned search field at top for "page number" jump.
+`.sheet` with `.presentationDetents([.large])`, title `title` "Sayfalar" / "Pages", close `xmark` (40 target, 1 pt `rule` square radius 10). `LazyVGrid(.adaptive(minimum: 132), spacing: 16)` (portrait: 5 columns). Thumb: page render, radius 2, 1 pt `pageEdge`, shadow `low`; label `number` 12 `textSecondary` below. Current page: 2 pt `ruleStrong` border + label `textPrimary` semibold. Pages with AI questions show a 16×16 AI stamp (filled Nib 10 on `ai`, radius 3) at the top-right corner. Tap → dismiss + scroll with `smooth`. Pinned search field at top for "page number" jump.
 
-## 8. AI lasso
+## 8. AI lasso — `editor-chips.png`
 
-- **Drawing**: stroke width 3, round caps, filled with an angular-feeling *linear* Flow gradient along the path whose phase animates (`flow`, gradient start/end points move along the bounding box). Overlay a 6pt-wide copy at 25% opacity with `.blur(radius: 6)` for shimmer. Render with `Canvas` + `TimelineView(.animation)`.
-- **Closing** (path auto-closes on lift): animate to a selection outline: 2pt Flow gradient stroke, dash `[6, 4]` with dash phase animating slowly (8s loop), outer glow (`.shadow(color: #8B5CF6@35%, radius: 12)`), fill inside `#3B82F6` @ 6%. Transition: `snappy`, haptic soft.
-- **Chips** appear 12pt beside the selection bbox (prefer right; flip left/below if clipped), staggered fade+scale 0.9→1, 25ms apart, `snappy`. Layout: wrapping flow, max width 320, spacing 8.
-  - Chip: capsule, height 32, h-padding 12, `.regularMaterial`, 0.5pt `stroke`, shadow `mid`, `caption` font (13 medium SF Rounded acceptable), leading SF Symbol 13pt in gradient. Pressed: scale 0.96, fill `accentSoft`.
-  - First chip ("Step-by-step") is the default: Flow gradient fill, white text.
-  - "Ask…" chip expands in place into a field (width 300, height 40, radius 20) with `mic.fill` button and `arrow.up.circle.fill` send (gradient).
-  - Dismiss: tap outside / any tool change → fade out 0.15s.
+- **Drawing**: stroke 2.5, round caps, Cobalt. While the finger/Pencil is down, the stroke may carry the **only gradient in the app**: a 2-stop linear shimmer `Theme.aiShimmerColors` (`ai → aiShimmer → ai`) whose phase slides along the bbox (`flow`). No blur, no glow. Render with `Canvas` + `TimelineView(.animation)`. Reduce Motion: solid `ai`.
+- **Closing** (auto-closes on lift): animates (`snappy`, haptic soft) into the selection: bbox-fitted rounded rect (radius 6, outset 10), **1.5 pt dashed `#2F3FD0`, dash `[6, 4]`**, dash phase marching slowly (8 s loop), fill Cobalt @ 4.5%. An **AI stamp** "SEÇİM / SELECTION" with filled Nib sits on the outline's top-left corner (offset −10 vertically, overlapping the dash).
+- **Chips — portrait (primary): docked tray.** The tray docks to the bottom of the screen (16 from left/right/bottom), never covering the selection or the student's ink next to it, and within thumb reach. It enters with a 12 pt slide-up + fade (`smooth`), chips stagger 25 ms.
+  - Tray: `.floatingChrome(radius: 14)` with shadow `high`. Header row (padding 14/10, 1 pt `rule` below): AI stamp "AI" + `footnote` `textSecondary` "Seçili bölge için ne yapayım?" / "What should I do with this?"; trailing `eyebrow` with the model "SONNET · OTOMATİK".
+  - Chips row (padding 14, wrapping, spacing 8).
+  - "Sor… / Ask…" is a full-width field at the bottom of the tray (height 42, radius 10, 1 pt `rule`, `bg` fill) with leading `ellipsis.bubble` `aiLine`, `mic.fill`, and a 32 square send button (radius 8, `ai`, `arrow.up` white; 30% when empty).
+  - Choosing a chip morphs the tray into the answer sheet (section 9, `smooth`, matched geometry on the container).
+- **Chips — landscape:** a compact tray (max width 360, same anatomy) placed 12 beside the selection bbox (prefer right; flip left/below if clipped).
+- **Chip**: height 34, radius 8, h-padding 10/12, `surface` fill, 1 pt `rule`, `chip` font `textPrimary`, leading SF Symbol 15 in `aiLine`. Pressed: `accentSoft` fill, scale 0.97. **Default chip** ("Adım adım / Step-by-step"): solid `ai` fill and border, white text and icon.
+- Dismiss: tap outside / any tool change → fade out 0.15 s.
 
 | Symbol | TR | EN |
 |---|---|---|
@@ -160,268 +203,70 @@ Layout: `NavigationSplitView` — sidebar (subjects) + detail (grid). Portrait: 
 
 Locale: `Locale.current.language.languageCode == "tr"` → TR, else EN. Ship via String Catalog (`Localizable.xcstrings`).
 
-**AI page button** (`sparkles`): briefly sweeps a Flow-gradient scanline down the visible page (0.6s, easeInOut, 20% opacity), then shows the same chips anchored to toolbar.
+**AI page button** (`text.viewfinder`): a single 1 pt solid Cobalt scanline sweeps down the visible page (0.6 s, easeInOut) leaving the whole page outlined in the dashed AI outline, then shows the same tray (portrait: docked; landscape: anchored to the toolbar).
 
 ## 9. Answer UI
 
-Mode toggle button in answer header: `sidebar.right` ↔ `rectangle.on.rectangle` (`@AppStorage("answerMode")`). Switch animates with `smooth`.
+Three presentations share one content view. Mode toggle in the header (`@AppStorage("answerMode")`, switch animates with `smooth`):
+- **Portrait:** **bottom sheet** (default) ↔ floating card. Toggle icon: `pip` (to card) / `rectangle.bottomhalf.filled` (to sheet).
+- **Landscape:** **side panel** (default) ↔ floating card. Toggle icon: `pip` (to card) / `sidebar.right` (to panel).
+- Rotating the device maps sheet ↔ panel automatically; a floating card stays a card in both orientations.
 
-**(a) Side panel**: trailing, full height below top bar, width default 420, drag handle on leading edge (4×40 capsule, `textTertiary`) resizes 380–460. Bg `surface`, leading 0.5pt `stroke`, shadow `mid`. Canvas shifts left (pages re-center) rather than being covered.
-**(b) Floating card**: width 400, max height 60% of screen, radius 24, `.ultraThinMaterial` + `surface`@55%, 0.5pt `stroke`, shadow `high`. Draggable by header; releases with `smooth` and clamps to safe area. Default position: next to selection.
+**(a) Bottom sheet — portrait** (`editor-sheet.png`): custom sheet (not the system one, so the canvas stays interactive above it). Detents **medium 45%** (`Theme.Size.sheetDetentMedium`) and **large 85%** (`sheetDetentLarge`); drag on the grabber or header; velocity picks the detent; haptic `.selection`. Bg `surface`, top corners 18, 1 pt `rule` top border, shadow `high` (upward). Grabber 40×5, `rule`, 6 from top. When it opens, the canvas scrolls so the selection sits fully in the visible area above the sheet (12 margin). At large, the area above dims with `canvas` @ 40%. Swipe below medium → dismiss.
+**(b) Side panel — landscape** (`landscape-panel.png`): trailing, full height below the top bar, width default 420, drag handle on the leading edge (5×40, `rule`, radius 3) resizes 380–460. Bg `surface`, leading 1 pt `rule`, no shadow. Canvas shifts left (pages re-center) rather than being covered.
+**(c) Floating card — both orientations** (`editor-card-dark.png`): width 400, max height 60% of screen, radius 14, `.floatingChrome(radius: 14)` with `surface` fill and shadow `high`. Small grabber (32×4) at top. Draggable by header; releases with `smooth` and clamps to safe area. Default position: below the selection (portrait), beside it (landscape), right-aligned with 16 margin.
 
-**Common structure** (padding 16, spacing 12):
-1. **Header** (height 44): crop thumbnail 32×32 radius 8 · title `headline` truncated (chip name, e.g. "Adım adım") · **model badge**: capsule h20, `caption`, text `accent`, bg `accentSoft`, e.g. "Sonnet" (Opus badge uses Flow gradient text) · spacer · mode toggle · `xmark`.
-2. **Body**: scroll, `body` font, line spacing 4, paragraph spacing 12. Math: inline and block LaTeX rendered (native renderer, e.g. SwiftMath via SPM if approved; otherwise a KaTeX WKWebView block); block math centered, horizontally scrollable, 8pt vertical margin. Step lists: numbered with 22pt circular step badges (`accentSoft` bg, `accent` `caption` number).
-   - **Graph block**: card radius 16, bg `surfaceSunken`, height 220, Swift Charts `LineMark`, line 2.5pt `accent`, axes `textTertiary`, gridlines `stroke`. Caption below `footnote`.
-   - Streaming: text appended per token with `.contentTransition(.opacity)`; trailing caret = 8×8 Flow-gradient circle pulsing (`breathe`). Auto-scroll pinned to bottom unless user scrolled up (then show "↓ Yeni / ↓ New" capsule).
-3. **Action row** (after done, icons 17pt in 36 circles, `textSecondary`): `speaker.wave.2` speak (active: `speaker.wave.2.fill` + animated `.symbolEffect(.variableColor.iterative)`), `doc.on.doc` copy (→ `checkmark` for 1.2s), `bolt.circle` **Stronger solve** (text button, capsule, 1pt Flow-gradient border, label "Daha güçlü çöz" / "Stronger solve" — re-runs with Opus).
-4. **Follow-up chips**: 2–3 model-suggested + "Daha basit / Simpler", horizontal scroll, same chip style.
-5. **Input**: field height 44, radius 22, bg `surfaceSunken`, placeholder "Devam sorusu sor…" / "Ask a follow-up…", trailing `mic.fill` (recording: red pulsing dot + live waveform) and `arrow.up.circle.fill` (gradient, disabled 30%).
+**Common structure** (padding 18, separators 1 pt `rule`):
+1. **Header** (58, 1 pt `rule` below): crop thumbnail 34×34 radius 6 with 1 pt `rule` and the dashed AI outline inside · two-line title block: line 1 = AI stamp "AI" + `eyebrow` "S. 47 · ÖRNEK 3" (page + region); line 2 = title `serifHeadline` (chip name, e.g. "Adım adım") · spacer · **model tag** (outlined mono, "SONNET"/"OPUS"/"HAIKU") · mode toggle · `xmark` (40 targets, `textSecondary`).
+2. **Body**: scroll, `body` font, line spacing 4, paragraph spacing 12, padding h24 (sheet) / h22 (panel) / h18 (card). Math: inline and block LaTeX (native renderer, e.g. SwiftMath via SPM if approved; otherwise the bundled KaTeX WKWebView). **Block math** sits in a `surfaceSunken` block, radius 8, 1 pt `ruleSoft` border, padding 10/14, centered, horizontally scrollable; multi-line derivations use `aligned`.
+   - **Steps**: each step is a row — numeral `stepNumber` "01" in `aiLine` (24 wide, top-aligned) + content; steps separated by 1 pt `ruleSoft`, 14 vertical padding. The answer can reference the student's ink ("Senin bulduğun kökler doğru.").
+   - **Final answer box**: 1 pt `ruleStrong` outline, radius 8, padding 12/14: `eyebrow` "CEVAP / ANSWER" · 1 pt vertical rule · answer text (`body`, option letter semibold).
+   - **Graph block**: radius 8, `surfaceSunken`, 1 pt `rule`; header strip (`eyebrow` "GRAFİK / GRAPH" + the function in inline math, 1 pt `ruleSoft` below); plot height 176 (card) / 220 (sheet, panel). Swift Charts `LineMark` 2.5 pt `aiLine`; gridlines 1 pt `ruleSoft`; axes 1 pt `textTertiary`; axis labels SF Mono 10 `textTertiary`; key points = 9 pt circles `surface` fill + 2 pt `aiLine` stroke, with dashed drop lines to the x-axis and `eyebrow` labels "MAKS (1, 6)".
+   - Streaming: text appended per token with `.contentTransition(.opacity)`; trailing caret = 8×8 Cobalt square (radius 2) pulsing (`breathe`). Auto-scroll pinned to bottom unless the user scrolled up (then a "↓ Yeni / ↓ New" button: radius 8, `accent`, `onAccent`). Sheet: content fades into `surface` over the last 40 pt above the footer.
+3. **Action row** (after done): 38 squares radius 8 with 1 pt `rule`, icons 18 `textSecondary`: `speaker.wave.2` speak (active: `speaker.wave.2.fill` + `.symbolEffect(.variableColor.iterative)`, border `ruleStrong`), `doc.on.doc` copy (→ `checkmark` for 1.2 s). Trailing: **Stronger solve** — height 38, radius 8, **1 pt solid `aiLine` border**, `bolt` + label "Daha güçlü çöz" / "Stronger solve" in `aiLine` 14 semibold (re-runs with Opus).
+4. **Follow-up chips**: 2–3 model-suggested + "Daha basit / Simpler", horizontal scroll, height 32, radius 8, 1 pt `rule`, no icons. In the sheet they live in the pinned footer.
+5. **Input** (pinned footer with 1 pt `rule` top border, padding 10/18/16): field height 46, radius 10, 1 pt `rule`, `bg` fill, placeholder "Devam sorusu sor…" / "Ask a follow-up…", trailing `mic.fill` (recording: `danger` pulsing 8 pt dot + live waveform in `textPrimary`) and a 34 send square (radius 8, `ai`, white `arrow.up`; 30% when empty).
 
-**Thinking state** (before first token): three 8pt dots in Flow colors doing a gentle sequential rise (offset −4, 0.15s stagger, `breathe`) beside text `footnote` `textSecondary` rotating every 2.5s: "Okunuyor… → Düşünülüyor… → Yazılıyor…" / "Reading… → Thinking… → Writing…". The card border shows a slow rotating Flow gradient (`AngularGradient`, 3s/turn, 1.5pt). The page selection outline breathes in sync. No spinners.
+**Thinking state** (before first token): three 6×6 Cobalt squares (radius 1.5) doing a gentle sequential rise (offset −3, 0.15 s stagger, `breathe`) beside `footnote` `textSecondary` text rotating every 2.5 s: "Okunuyor… → Düşünülüyor… → Yazılıyor…" / "Reading… → Thinking… → Writing…". The surface's 1 pt border becomes `ai` and breathes 40%→100% opacity (no rotating gradient). The page selection outline's dash marches faster (2.4 s) in sync. No spinners.
 
 ## 10. AI history sheet
 
-`.sheet` `.large`, title "Sorular" / "Questions", segmented "Bu sayfa / This page | Tümü / All". List rows (`.insetGrouped`, row height 72): crop thumbnail 56×56 radius 10 (shadow `low`) · question/chip name `callout` 1 line + first line of answer `footnote` `textSecondary` · trailing page badge capsule `caption` "s. 12" / "p. 12" + date `footnote` `textTertiary`. Tap → dismiss, scroll to page, zoom to region, flash the region with Flow outline (2 pulses, 0.5s each), reopen answer. Swipe: delete. Empty: `sparkles` 40pt gradient + "Henüz soru sormadın. Sihirli kalemle bir bölgeyi çevrele." / "No questions yet. Circle a region with the AI pen."
+`.sheet` `.large`, title `title` "Sorular" / "Questions", segmented "Bu sayfa / This page | Tümü / All" (track `surfaceSunken`, selected `surface` + 1 pt `rule`). Plain list on `surface`, rows separated by 1 pt `rule` (inset 16), row height 72: crop thumbnail 56×56 radius 6 with 1 pt `rule` · question/chip name `callout` semibold 1 line + first line of answer `footnote` `textSecondary` · trailing page tag (outlined mono, "S. 12" / "P. 12") + date `footnote` `textTertiary`. Section headers by day: `eyebrow` under a 1 pt `rule`. Tap → dismiss, scroll to page, zoom to region, flash the region with the dashed AI outline (2 pulses, 0.5 s each), reopen answer. Swipe: delete. Empty: filled Nib 40 in `ai` + `serifHeadline` "Henüz soru sormadın." + `callout` `textSecondary` "Sihirli kalemle bir bölgeyi çevrele." / "No questions yet. Circle a region with the AI pen."
 
 ## 11. Page-margin AI marker
 
-In page's nearest side margin, vertically aligned to region top: 22pt circle, `.regularMaterial`, 0.5pt stroke, `sparkle` 11pt in Flow gradient. Never drawn into the PDF/exports. Tap → reopen answer and outline region. Always shown at opacity 0.7; 1.0 on pointer/Pencil hover (`.onContinuousHover` / Pencil hover).
+In the page's nearest side margin, vertically aligned to the region top: 22 circle, solid `#FFFDF8` (page-coloured, both modes), 1 pt `#D6CDBA`, filled Nib 12 in `#2F3FD0`. Never drawn into the PDF/exports. Tap → reopen answer and outline region. Opacity 0.75; 1.0 on pointer/Pencil hover (`.onContinuousHover` / Pencil hover).
 
 ## 12. Insert solution space
 
-Long-press on page (finger, 0.5s) → `.contextMenu`-style menu at point: `rectangle.badge.plus` "Çözüm alanı ekle / Insert solution space", `doc.badge.plus` "Sonrasına boş sayfa / Blank page after", `doc.on.clipboard` Paste.
-Visual: inserted below the touched line, the page splits — content below slides down (`smooth`) revealing a block of the page width × 300 (resizable via bottom grabber, 120–1200). Block bg: paper white (`#FFFFFF`, dark `#F5F4F0` — stays light like the page), faint dotted grid (dots `#1C1E24`@10%, 24pt pitch), 1pt dashed top/bottom edges `accent`@35% visible only while selected. Corner label `caption` `textTertiary` "Çözüm alanı / Solution space" fades after 2s.
+Long-press on page (finger, 0.5 s) → `.contextMenu`-style menu at point: `rectangle.badge.plus` "Çözüm alanı ekle / Insert solution space", `doc.badge.plus` "Sonrasına boş sayfa / Blank page after", `doc.on.clipboard` Paste.
+Visual: inserted below the touched line, the page splits — content below slides down (`smooth`) revealing a block of page width × 300 (resizable via bottom grabber, 120–1200). Block bg `solutionPaper` (stays light like the page), faint dotted grid (dots `#1B1915`@10%, 24 pt pitch), 1 pt dashed `#1B1915`@30% top/bottom edges `[4, 4]` visible only while selected. Corner label `eyebrow` `#8C857A` "ÇÖZÜM ALANI / SOLUTION SPACE" fades after 2 s.
 
 ## 13. Settings & states
 
-**Settings sheet** (`.medium`/`.large`, `Form`, `.insetGrouped`):
-- AI: **Model** picker (`.menu`): Auto (default, `wand.and.stars`), Haiku "Hızlı / Fast", Sonnet "Dengeli / Balanced", Opus "En güçlü / Most capable". **Varsayılan cevap görünümü / Default answer view**: segmented Panel | Kart/Card. **Daily quota**: row with `number` "34 / 50", below a 6pt capsule progress bar (fill `accent`; ≥ 80% `warning`; 100% `danger`), caption "Gece yarısı sıfırlanır / Resets at midnight".
+**Settings sheet** (`.medium`/`.large`, `Form`, `.insetGrouped`, section backgrounds `surface`, separators `rule`; section headers in `eyebrow`):
+- AI: **Model** picker (`.menu`): Auto (default, `wand.and.stars`), Haiku "Hızlı / Fast", Sonnet "Dengeli / Balanced", Opus "En güçlü / Most capable". **Varsayılan cevap görünümü / Default answer view**: segmented Panel·Sayfa altı | Kart (portrait: Sheet | Card; landscape: Panel | Card). **Daily quota**: row with `number` "34 / 50", below a 4 pt bar (radius 1, track `surfaceSunken`, fill `accent`; ≥ 80% `warning`; 100% `danger`), caption "Gece yarısı sıfırlanır / Resets at midnight".
 - Kalem / Pencil: toggle "Silgiden sonra kaleme dön / Return to pen after eraser"; toggle "Yalnızca Pencil ile çiz / Draw with Pencil only" (finger scrolls).
 - Görünüm: toolbar dock picker (Top/Left/Right).
 - About: version.
 
-**States** (all use a shared `StatusBanner`: capsule, height 36, `.regularMaterial`, icon + `footnote` text + optional action, top-center below top bar, slides down `smooth`, auto-hide 4s unless persistent):
-- **Offline**: `wifi.slash` `warning` — "Çevrimdışı — çizim ve notlar çalışır, AI bağlanınca gelir." / "Offline — drawing works; AI returns when you're back." Persistent while offline. AI tools render at 50% opacity; tapping them shakes the banner (3 × 6pt) + warning haptic.
-- **Quota exceeded**: in answer surface instead of body: `hourglass` 28pt `warning`, title "Bugünlük AI hakkın doldu" / "You've used today's AI questions", body with reset time, buttons: "Planları gör / See plans" (accent capsule) + "Tamam / OK" (plain). Quota ≥ 90%: small `warning` dot on the AI tool icons.
-- **Error** (network/server): inline in answer, `exclamationmark.triangle` `danger`, "Bir şeyler ters gitti." / "Something went wrong." + "Tekrar dene / Retry" (`arrow.clockwise`) — partial streamed text is kept above, dimmed to 60%.
+**States** (all use a shared `StatusBanner`: radius 10, height 36, `.floatingChrome(radius: 10)`, leading 3 pt status-colour bar inside the left edge, icon + `footnote` text + optional text action, top-center 12 below the top bar, slides down `smooth`, auto-hide 4 s unless persistent):
+- **Offline**: `wifi.slash` `warning` — "Çevrimdışı — çizim ve notlar çalışır, AI bağlanınca gelir." / "Offline — drawing works; AI returns when you're back." Persistent while offline. AI tools render at 50% opacity; tapping them shakes the banner (3 × 6 pt) + warning haptic.
+- **Quota exceeded**: in the answer surface instead of the body: `hourglass` 28 `warning`, title `serifHeadline` "Bugünlük AI hakkın doldu" / "You've used today's AI questions", body with reset time, buttons: "Planları gör / See plans" (primary `accent` button) + "Tamam / OK" (1 pt `rule` outlined). Quota ≥ 90%: 6×6 `warning` square on the AI tool group.
+- **Error** (network/server): inline in the answer under a 1 pt `rule`: `exclamationmark.triangle` `danger`, "Bir şeyler ters gitti." / "Something went wrong." + "Tekrar dene / Retry" (`arrow.clockwise`, outlined button) — partial streamed text is kept above, dimmed to 60%.
 - **Import failure** (library): alert "Bu PDF açılamadı" / "Couldn't open this PDF" with reason.
+
+**App icon** (`icon.svg` → `AppIcon.appiconset/icon-1024.png`): warm paper `#F3EEE3` field, a single ink-black lasso loop (42/1024 stroke, round caps, open tail) drawn by a Cobalt fountain-pen nib with a paper-coloured slit and breather hole and an ink collar. Flat, two colours plus paper, no gradient, readable at 60 pt.
 
 ## 14. Theme.swift
 
-```swift
-import SwiftUI
-import UIKit
+Source of truth: `App/Sources/Theme/Theme.swift` (compiles with the iOS 26 SDK, iPadOS 17 target). Public surface (unchanged names, new values):
 
-// MARK: - Helpers
+- `Color(hex:alpha:)`, `Color(light:dark:)`.
+- `Theme.Colors`: `canvas`, `bg`, `surface`, `surfaceRaised`, `surfaceSunken`, `stroke` (= `rule`), `textPrimary/Secondary/Tertiary`, `accent`, `accentSoft`, `success`, `warning`, `danger`, `pageShadow`, `solutionPaper`, `flowViolet/flowBlue/flowCyan` (all = `ai`). **New:** `rule`, `ruleSoft`, `ruleStrong`, `onAccent`, `ai`, `aiLine`, `aiSoft`, `onAi`, `aiShimmer`, `pageEdge`.
+- `Theme.flowColors` / `flowGradient` / `flowAngular`: all stops Cobalt → render solid. **New:** `Theme.aiShimmerColors` (the lasso-drawing shimmer only).
+- `Theme.TileColor` (cases `ink, lagoon, moss, sun, coral, rose, plum, slate`): `top == bottom == fill`, `gradient` is a flat fill. **New:** `fill`, `spine`, `onFill`.
+- `Theme.tileSymbols`, `Theme.Ink.*` (new pen/highlighter values, same shapes), `Theme.Font.*` (serif display/title; **new** `eyebrow`, `serifHeadline`, `stepNumber`), `Theme.Space.*`, `Theme.Radius.*` (tighter; **new** `sheet`, `stamp`), **new** `Theme.Line.*`, `Theme.Size.*` (**new** `sheetDetentMedium` 0.45, `sheetDetentLarge` 0.85), `Theme.Motion.*`.
+- `Elevation` + `.elevation(_:)` (calm warm shadows), `.hairline(radius:)` (1 pt opaque `rule`), `.floatingChrome(radius:)` (solid `surfaceRaised` + 1 pt rule + `mid` shadow; no material). **New:** `.ruleBelow(_:)`, `.aiStamp()`.
 
-extension Color {
-    /// Hex like 0x3B4FD8, optional alpha.
-    init(hex: UInt32, alpha: Double = 1) {
-        self.init(.sRGB,
-                  red: Double((hex >> 16) & 0xFF) / 255,
-                  green: Double((hex >> 8) & 0xFF) / 255,
-                  blue: Double(hex & 0xFF) / 255,
-                  opacity: alpha)
-    }
-
-    /// Dynamic light/dark color.
-    init(light: Color, dark: Color) {
-        self.init(uiColor: UIColor { traits in
-            traits.userInterfaceStyle == .dark ? UIColor(dark) : UIColor(light)
-        })
-    }
-}
-
-// MARK: - Theme
-
-enum Theme {
-
-    // MARK: Colors
-    enum Colors {
-        static let canvas        = Color(light: Color(hex: 0xEFEDE8), dark: Color(hex: 0x121418))
-        static let bg            = Color(light: Color(hex: 0xF7F6F2), dark: Color(hex: 0x0E1013))
-        static let surface       = Color(light: Color(hex: 0xFFFFFF), dark: Color(hex: 0x1A1D23))
-        static let surfaceRaised = Color(light: Color(hex: 0xFFFFFF), dark: Color(hex: 0x22262E))
-        static let surfaceSunken = Color(light: Color(hex: 0xECEAE4), dark: Color(hex: 0x16181D))
-        static let stroke        = Color(light: Color(hex: 0x1C1E24, alpha: 0.08), dark: Color(hex: 0xFFFFFF, alpha: 0.09))
-
-        static let textPrimary   = Color(light: Color(hex: 0x1C1E24), dark: Color(hex: 0xF2F1EE))
-        static let textSecondary = Color(light: Color(hex: 0x5E6270), dark: Color(hex: 0xA3A7B3))
-        static let textTertiary  = Color(light: Color(hex: 0x9296A3), dark: Color(hex: 0x6C717E))
-
-        static let accent        = Color(light: Color(hex: 0x3B4FD8), dark: Color(hex: 0x7D8CFF))
-        static let accentSoft    = Color(light: Color(hex: 0x3B4FD8, alpha: 0.12), dark: Color(hex: 0x7D8CFF, alpha: 0.18))
-        static let success       = Color(light: Color(hex: 0x2F9E6B), dark: Color(hex: 0x4CC38A))
-        static let warning       = Color(light: Color(hex: 0xD98A1F), dark: Color(hex: 0xF2B04E))
-        static let danger        = Color(light: Color(hex: 0xD64545), dark: Color(hex: 0xFF6B6B))
-        static let pageShadow    = Color(light: Color.black.opacity(0.08), dark: Color.black.opacity(0.45))
-        static let solutionPaper = Color(light: Color(hex: 0xFFFFFF), dark: Color(hex: 0xF5F4F0))
-
-        // AI Flow
-        static let flowViolet = Color(hex: 0x8B5CF6)
-        static let flowBlue   = Color(hex: 0x3B82F6)
-        static let flowCyan   = Color(hex: 0x22D3EE)
-    }
-
-    static let flowColors: [Color] = [Colors.flowViolet, Colors.flowBlue, Colors.flowCyan]
-    static let flowGradient = LinearGradient(colors: flowColors,
-                                             startPoint: .topLeading, endPoint: .bottomTrailing)
-    static let flowAngular = AngularGradient(colors: flowColors + [Colors.flowViolet], center: .center)
-
-    // MARK: Notebook tile colors
-    enum TileColor: String, CaseIterable, Identifiable, Codable {
-        case ink, lagoon, moss, sun, coral, rose, plum, slate
-        var id: String { rawValue }
-
-        private var hexes: (top: UInt32, bottom: UInt32, darkTop: UInt32, darkBottom: UInt32) {
-            switch self {
-            case .ink:    return (0x5A6CF0, 0x3B4FD8, 0x4A5AD0, 0x2F3FB0)
-            case .lagoon: return (0x2CC5C0, 0x149A9B, 0x22A6A2, 0x0F7C7D)
-            case .moss:   return (0x7CC36A, 0x4E9A4A, 0x66A657, 0x3D7C3A)
-            case .sun:    return (0xFFC94D, 0xF2A516, 0xE0AE3A, 0xC98510)
-            case .coral:  return (0xFF8A70, 0xEE5D4A, 0xE0705A, 0xC24A3A)
-            case .rose:   return (0xF27BAA, 0xD9518A, 0xD06690, 0xB03F70)
-            case .plum:   return (0xA780F0, 0x7E57D6, 0x8D69D6, 0x6646B4)
-            case .slate:  return (0x8D95A6, 0x5F6778, 0x737B8C, 0x4A5262)
-            }
-        }
-        var top: Color    { Color(light: Color(hex: hexes.top), dark: Color(hex: hexes.darkTop)) }
-        var bottom: Color { Color(light: Color(hex: hexes.bottom), dark: Color(hex: hexes.darkBottom)) }
-        var gradient: LinearGradient {
-            LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom)
-        }
-    }
-
-    static let tileSymbols: [String] = [
-        "book.closed", "function", "atom", "flask", "leaf", "globe.europe.africa",
-        "text.book.closed", "character.book.closed", "brain.head.profile", "chart.xyaxis.line",
-        "building.columns", "music.note", "paintbrush.pointed", "laptopcomputer",
-        "stethoscope", "scalemass", "pencil.and.ruler", "graduationcap"
-    ]
-
-    // MARK: Ink
-    enum Ink {
-        static let pens: [UIColor] = ([0x1C1E24, 0x2F54EB, 0xE5484D, 0x30A46C, 0x8E4EC6, 0xF76B15] as [UInt32])
-            .map { UIColor(Color(hex: $0)) }
-        static let penWidths: [CGFloat] = [1.5, 3, 5.5]
-        static let highlighterAlpha: CGFloat = 0.35
-        static let highlighters: [UIColor] = ([0xFFE45C, 0x7EF29A, 0x7CC8FF, 0xFF8FC7, 0xFFB35C] as [UInt32])
-            .map { UIColor(Color(hex: $0)) }
-        static let highlighterWidths: [CGFloat] = [14, 22, 32]
-    }
-
-    // MARK: Typography
-    enum Font {
-        static let display  = SwiftUI.Font.system(size: 34, weight: .bold, design: .rounded)
-        static let title    = SwiftUI.Font.system(size: 22, weight: .semibold, design: .rounded)
-        static let headline = SwiftUI.Font.system(.headline)
-        static let body     = SwiftUI.Font.system(.body)
-        static let callout  = SwiftUI.Font.system(.callout)
-        static let subhead  = SwiftUI.Font.system(.subheadline, weight: .medium)
-        static let footnote = SwiftUI.Font.system(.footnote)
-        static let caption  = SwiftUI.Font.system(size: 12, weight: .semibold, design: .rounded)
-        static let chip     = SwiftUI.Font.system(size: 13, weight: .medium, design: .rounded)
-        static let mono     = SwiftUI.Font.system(.callout, design: .monospaced)
-        static let number   = SwiftUI.Font.system(size: 15, weight: .semibold, design: .rounded).monospacedDigit()
-    }
-
-    // MARK: Spacing
-    enum Space {
-        static let xxs: CGFloat = 2
-        static let xs: CGFloat = 4
-        static let s: CGFloat = 8
-        static let m: CGFloat = 12
-        static let l: CGFloat = 16
-        static let xl: CGFloat = 20
-        static let xxl: CGFloat = 24
-        static let xxxl: CGFloat = 32
-        static let huge: CGFloat = 48
-        static let screenMargin: CGFloat = 24
-        static let gridGutter: CGFloat = 20
-        static let pageGap: CGFloat = 16
-    }
-
-    // MARK: Radii
-    enum Radius {
-        static let page: CGFloat = 4
-        static let chip: CGFloat = 10
-        static let button: CGFloat = 12
-        static let field: CGFloat = 12
-        static let popover: CGFloat = 18
-        static let tile: CGFloat = 20
-        static let card: CGFloat = 22
-        static let toolbar: CGFloat = 22
-        static let panel: CGFloat = 24
-    }
-
-    // MARK: Sizes
-    enum Size {
-        static let hitTarget: CGFloat = 44
-        static let toolHighlight: CGFloat = 36
-        static let chipHeight: CGFloat = 32
-        static let pagePillHeight: CGFloat = 32
-        static let topBarHeight: CGFloat = 56
-        static let panelWidthDefault: CGFloat = 420
-        static let panelWidthRange: ClosedRange<CGFloat> = 380...460
-        static let floatingCardWidth: CGFloat = 400
-        static let marginMarker: CGFloat = 22
-    }
-
-    // MARK: Motion
-    enum Motion {
-        static let snappy  = Animation.spring(response: 0.28, dampingFraction: 0.86)
-        static let smooth  = Animation.spring(response: 0.42, dampingFraction: 0.9)
-        static let bouncy  = Animation.spring(response: 0.35, dampingFraction: 0.68)
-        static let fade    = Animation.easeOut(duration: 0.18)
-        static let flow    = Animation.linear(duration: 2.4).repeatForever(autoreverses: false)
-        static let breathe = Animation.easeInOut(duration: 1.6).repeatForever(autoreverses: true)
-        static let chipStagger: Double = 0.025
-    }
-}
-
-// MARK: - Shadows
-
-enum Elevation { case low, mid, high }
-
-private struct ElevationModifier: ViewModifier {
-    let level: Elevation
-    @Environment(\.colorScheme) private var scheme
-
-    func body(content: Content) -> some View {
-        let k: Double = scheme == .dark ? 2.5 : 1
-        let (a1, r1, y1, a2, r2, y2): (Double, CGFloat, CGFloat, Double, CGFloat, CGFloat) = {
-            switch level {
-            case .low:  return (0.06, 2, 1, 0.06, 10, 4)
-            case .mid:  return (0.08, 3, 1, 0.10, 20, 8)
-            case .high: return (0.10, 4, 2, 0.16, 36, 16)
-            }
-        }()
-        return content
-            .shadow(color: .black.opacity(min(a1 * k, 1)), radius: r1, x: 0, y: y1)
-            .shadow(color: .black.opacity(min(a2 * k, 1)), radius: r2, x: 0, y: y2)
-    }
-}
-
-extension View {
-    func elevation(_ level: Elevation) -> some View {
-        modifier(ElevationModifier(level: level))
-    }
-
-    /// Hairline border matching a continuous rounded rect.
-    func hairline(radius: CGFloat) -> some View {
-        overlay(
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(Theme.Colors.stroke, lineWidth: 0.5)
-        )
-    }
-
-    /// Standard floating chrome: material + hairline + mid shadow.
-    func floatingChrome(radius: CGFloat = Theme.Radius.toolbar) -> some View {
-        background(.regularMaterial,
-                   in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .hairline(radius: radius)
-            .elevation(.mid)
-    }
-}
-```
+Implementation notes for call sites: text on `accent` and `ai` fills is white in both modes (`onAccent`/`onAi`), so existing `.white` labels stay legible. Prefer `aiLine` over `ai` for strokes and text on dark surfaces.
