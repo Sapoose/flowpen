@@ -20,6 +20,7 @@ struct LibraryView: View {
 
     @State private var showImporter = false
     @State private var importError: String?
+    @State private var importingCount = 0
     @State private var dropTargeted = false
 
     @State private var renaming: Notebook?
@@ -144,6 +145,20 @@ struct LibraryView: View {
             }
         }
         .overlay { exportOverlay }
+        .overlay(alignment: .top) {
+            if importingCount > 0 {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    L("Importing…").font(Theme.Font.footnote).foregroundStyle(Theme.Colors.textPrimary)
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 36)
+                .floatingChrome(radius: 10)
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .accessibilityIdentifier("importProgress")
+            }
+        }
     }
 
     // MARK: Sidebar
@@ -532,21 +547,26 @@ struct LibraryView: View {
     // MARK: Actions
 
     private func importURLs(_ urls: [URL]) {
-        var failures: [String] = []
-        var imported = false
-        for url in urls {
-            do {
-                try store.importPDF(from: url, folder: currentFolderName)
-                imported = true
-            } catch {
-                let reason = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                failures.append("\(url.lastPathComponent): \(reason)")
+        let target = currentFolderName
+        withAnimation(Theme.Motion.fade) { importingCount += urls.count }
+        Task {
+            var failures: [String] = []
+            var imported = false
+            for url in urls {
+                do {
+                    try await store.importPDFAsync(from: url, folder: target)
+                    imported = true
+                } catch {
+                    let reason = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                    failures.append("\(url.lastPathComponent): \(reason)")
+                }
+                importingCount -= 1
             }
-        }
-        if imported { UINotificationFeedbackGenerator().notificationOccurred(.success) }
-        if !failures.isEmpty {
-            UINotificationFeedbackGenerator().notificationOccurred(.warning)
-            importError = failures.joined(separator: "\n")
+            if imported { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+            if !failures.isEmpty {
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                importError = failures.joined(separator: "\n")
+            }
         }
     }
 

@@ -5,10 +5,27 @@ import PencilKit
 
 // MARK: - Ink storage
 
-/// Reads/writes `PKDrawing` files on a serial background queue (reads after writes stay consistent).
-final class InkStore {
+/// Cancellation flag for one pending ink load (set when the overlay goes away).
+final class InkLoadToken: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _cancelled = false
+    var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return _cancelled }
+    func cancel() { lock.lock(); _cancelled = true; lock.unlock() }
+}
+
+/// Reads/writes `PKDrawing` files off the main thread.
+/// - Writes: serial queue; encoding (`dataRepresentation()`) happens there; atomic file writes.
+/// - Reads: separate concurrent queue, cancellable per overlay. Drawings whose write is still
+///   pending are served from memory so a read never sees a stale file.
+/// - A file that fails to decode is renamed to `.bad` (never silently overwritten).
+final class InkStore: @unchecked Sendable {
     let folder: URL
-    private let queue = DispatchQueue(label: "flowpen.editor.ink", qos: .userInitiated)
+    private let writeQueue = DispatchQueue(label: "flowpen.editor.ink.write", qos: .userInitiated)
+    private let readQueue = DispatchQueue(label: "flowpen.editor.ink.read", qos: .userInitiated, attributes: .concurrent)
+    private let lock = NSLock()
+    /// id -> (generation, drawing or nil for delete) for writes not yet on disk.
+    private var pending: [UUID: (Int, PKDrawing?)] = [:]
+    private var generation = 0
 
     init(folder: URL) {
         self.folder = folder
@@ -17,37 +34,79 @@ final class InkStore {
 
     func url(for id: UUID) -> URL { folder.appendingPathComponent("\(id.uuidString).drawing") }
 
-    func load(_ id: UUID, completion: @escaping @MainActor (PKDrawing?) -> Void) {
-        let u = url(for: id)
-        queue.async {
-            let drawing = Self.read(u)
-            DispatchQueue.main.async { MainActor.assumeIsolated { completion(drawing) } }
-        }
+    private func pendingDrawing(_ id: UUID) -> (Bool, PKDrawing?) {
+        lock.lock(); defer { lock.unlock() }
+        if let p = pending[id] { return (true, p.1) }
+        return (false, nil)
     }
 
-    /// Synchronous read; waits for pending writes first.
-    func loadSync(_ id: UUID) -> PKDrawing? {
+    func load(_ id: UUID, token: InkLoadToken, completion: @escaping @MainActor (PKDrawing?) -> Void) {
         let u = url(for: id)
-        return queue.sync { Self.read(u) }
-    }
-
-    /// nil data deletes the file (empty drawing).
-    func write(_ data: Data?, for id: UUID) {
-        let u = url(for: id)
-        queue.async {
-            if let data {
-                try? data.write(to: u, options: .atomic)
-            } else {
-                try? FileManager.default.removeItem(at: u)
+        readQueue.async { [self] in
+            guard !token.isCancelled else { return }
+            let (hasPending, p) = pendingDrawing(id)
+            let drawing = hasPending ? p : Self.read(u, token: token)
+            guard !token.isCancelled else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard !token.isCancelled else { return }
+                    completion(drawing)
+                }
             }
         }
     }
 
-    func flush() { queue.sync {} }
+    /// Synchronous read on the calling thread (pending writes win over the file).
+    func loadSync(_ id: UUID) -> PKDrawing? {
+        let (hasPending, p) = pendingDrawing(id)
+        if hasPending { return p }
+        return Self.read(url(for: id), token: nil)
+    }
 
-    private static func read(_ u: URL) -> PKDrawing? {
+    /// Queues a write; nil or an empty drawing deletes the file. Encoding runs on the write queue.
+    func write(_ drawing: PKDrawing?, for id: UUID) {
+        let u = url(for: id)
+        let value: PKDrawing? = (drawing?.strokes.isEmpty ?? true) ? nil : drawing
+        lock.lock()
+        generation += 1
+        let gen = generation
+        pending[id] = (gen, value)
+        lock.unlock()
+        writeQueue.async { [self] in
+            if let value {
+                let data = value.dataRepresentation()
+                try? data.write(to: u, options: .atomic)
+            } else {
+                try? FileManager.default.removeItem(at: u)
+            }
+            lock.lock()
+            if pending[id]?.0 == gen { pending[id] = nil }
+            lock.unlock()
+        }
+    }
+
+    /// Blocks until all queued writes are on disk.
+    func flush() { writeQueue.sync {} }
+
+    /// Calls `completion` (on main) once all currently queued writes are on disk.
+    func whenFlushed(_ completion: @escaping @MainActor () -> Void) {
+        writeQueue.async {
+            DispatchQueue.main.async { MainActor.assumeIsolated { completion() } }
+        }
+    }
+
+    private static func read(_ u: URL, token: InkLoadToken?) -> PKDrawing? {
         guard let data = try? Data(contentsOf: u) else { return nil }
-        return try? PKDrawing(data: data)
+        if token?.isCancelled == true { return nil }
+        do {
+            return try PKDrawing(data: data)
+        } catch {
+            // Keep the corrupt file for recovery instead of overwriting it later.
+            let stamp = Int(Date().timeIntervalSince1970)
+            let bad = u.deletingPathExtension().appendingPathExtension("\(stamp).bad")
+            try? FileManager.default.moveItem(at: u, to: bad)
+            return nil
+        }
     }
 }
 
@@ -69,6 +128,8 @@ final class PageOverlayView: UIView {
     let pageID: UUID
     let canvas: InkCanvasView
     var isLoaded = false
+    /// Token of the in-flight ink load (cancelled when the overlay is released).
+    var loadToken: InkLoadToken?
     var onMarkerTap: ((UUID) -> Void)?
 
     /// 1 / zoom, so markers keep a constant on-screen size.

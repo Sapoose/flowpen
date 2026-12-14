@@ -94,47 +94,85 @@ struct ShakeEffect: GeometryEffect {
 
 // MARK: - Thumbnails
 
-/// Background thumbnail renderer (PDF page + ink) with an NSCache.
-final class ThumbnailLoader {
+/// Resumes a continuation exactly once (render result, or nil if the operation was cancelled).
+private final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cont: CheckedContinuation<UIImage?, Never>?
+    init(_ c: CheckedContinuation<UIImage?, Never>) { cont = c }
+    func resume(_ value: UIImage?) {
+        lock.lock()
+        let c = cont
+        cont = nil
+        lock.unlock()
+        c?.resume(returning: value)
+    }
+}
+
+/// Background thumbnail renderer (PDF page + ink) with a cost-limited NSCache.
+/// One render at a time; renders are cancelled when their cell disappears.
+final class ThumbnailLoader: @unchecked Sendable {
     private let cache = NSCache<NSString, UIImage>()
     private let queue: OperationQueue = {
         let q = OperationQueue()
-        q.maxConcurrentOperationCount = 2
+        q.maxConcurrentOperationCount = 1
         q.qualityOfService = .userInitiated
         return q
     }()
 
-    init() { cache.countLimit = 400 }
+    init() {
+        cache.countLimit = 400
+        cache.totalCostLimit = 64 * 1024 * 1024
+    }
 
     func cached(_ id: UUID) -> UIImage? { cache.object(forKey: id.uuidString as NSString) }
     func invalidate(_ id: UUID) { cache.removeObject(forKey: id.uuidString as NSString) }
-    func removeAll() { cache.removeAllObjects() }
+    func removeAll() {
+        queue.cancelAllOperations()
+        cache.removeAllObjects()
+    }
+
+    static func displayedSize(_ page: PDFPage) -> CGSize {
+        let b = page.bounds(for: .cropBox).size
+        return (page.rotation % 180 != 0) ? CGSize(width: b.height, height: b.width) : b
+    }
 
     func thumbnail(for page: PDFPage, id: UUID, inkURL: URL, width: CGFloat) async -> UIImage? {
         if let c = cached(id) { return c }
         let cache = self.cache
-        return await withCheckedContinuation { (cont: CheckedContinuation<UIImage?, Never>) in
-            queue.addOperation {
-                let box = page.bounds(for: .cropBox)
-                guard box.width > 0, box.height > 0 else { cont.resume(returning: nil); return }
-                let size = CGSize(width: width, height: width * box.height / box.width)
-                var result = page.thumbnail(of: size, for: .cropBox)
-                if let data = try? Data(contentsOf: inkURL),
-                   let drawing = try? PKDrawing(data: data), !drawing.strokes.isEmpty {
-                    let base = result
-                    UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-                        let scale = base.size.width / box.width
-                        let inkImage = drawing.image(from: CGRect(origin: .zero, size: box.size),
-                                                     scale: scale * max(base.scale, 1))
-                        result = UIGraphicsImageRenderer(size: base.size).image { _ in
-                            base.draw(at: .zero)
-                            inkImage.draw(in: CGRect(origin: .zero, size: base.size))
+        let op = BlockOperation()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<UIImage?, Never>) in
+                let once = ResumeOnce(cont)
+                op.addExecutionBlock { [unowned op] in
+                    guard !op.isCancelled else { once.resume(nil); return }
+                    let box = Self.displayedSize(page)
+                    guard box.width > 0, box.height > 0 else { once.resume(nil); return }
+                    let size = CGSize(width: width, height: width * box.height / box.width)
+                    var result = page.thumbnail(of: size, for: .cropBox)
+                    guard !op.isCancelled else { once.resume(nil); return }
+                    if let data = try? Data(contentsOf: inkURL),
+                       let drawing = try? PKDrawing(data: data), !drawing.strokes.isEmpty {
+                        let base = result
+                        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+                            let scale = base.size.width / box.width
+                            let inkImage = drawing.image(from: CGRect(origin: .zero, size: box),
+                                                         scale: scale * max(base.scale, 1))
+                            result = UIGraphicsImageRenderer(size: base.size).image { _ in
+                                base.draw(at: .zero)
+                                inkImage.draw(in: CGRect(origin: .zero, size: base.size))
+                            }
                         }
                     }
+                    let cost = Int(result.size.width * result.size.height * result.scale * result.scale * 4)
+                    cache.setObject(result, forKey: id.uuidString as NSString, cost: cost)
+                    once.resume(result)
                 }
-                cache.setObject(result, forKey: id.uuidString as NSString)
-                cont.resume(returning: result)
+                // Runs when the op finishes, including when it was cancelled before starting.
+                op.completionBlock = { once.resume(nil) }
+                queue.addOperation(op)
             }
+        } onCancel: {
+            op.cancel()
         }
     }
 }
@@ -243,7 +281,7 @@ struct ThumbnailCell: View {
     @State private var image: UIImage?
 
     var body: some View {
-        let box = page.bounds(for: .cropBox)
+        let box = ThumbnailLoader.displayedSize(page)
         let aspect = box.height > 0 ? box.width / box.height : 0.75
         VStack(spacing: 6) {
             ZStack(alignment: .topTrailing) {

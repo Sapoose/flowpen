@@ -10,7 +10,9 @@ extension EditorController {
     /// Splits the pressed page at `request.overlayY` into top band + blank space + bottom band.
     func insertSpace(_ size: SpaceSize, at request: SpaceMenuRequest) {
         spaceMenu = nil
-        guard let idx = indexByID[request.pageID], idx < pages.count, idx < meta.pages.count else { return }
+        // Crop bands assume an unrotated page; insert-space is disabled on rotated pages.
+        guard let idx = indexByID[request.pageID], idx < pages.count, idx < meta.pages.count,
+              pages[idx].rotation % 360 == 0 else { return }
         saveAllInk()
         let ref = meta.pages[idx]
         let box = pages[idx].bounds(for: .cropBox)
@@ -50,18 +52,19 @@ extension EditorController {
             let topDrawing = PKDrawing(strokes: topStrokes)
             let bottomDrawing = PKDrawing(strokes: bottomStrokes)
                 .transformed(using: CGAffineTransform(translationX: 0, y: -y))
-            ink.write(topStrokes.isEmpty ? nil : topDrawing.dataRepresentation(), for: topRef.id)
-            ink.write(bottomStrokes.isEmpty ? nil : bottomDrawing.dataRepresentation(), for: bottomRef.id)
+            ink.write(topDrawing, for: topRef.id)
+            ink.write(bottomDrawing, for: bottomRef.id)
             ink.write(nil, for: ref.id)
+            dirty.remove(ref.id)                             // its ink now lives in the two bands
             newRefs = [topRef, blank, bottomRef]
         }
 
-        meta.pages.replaceSubrange(idx...idx, with: newRefs)
+        ink.flush()                                          // ink on disk before meta points at it
+        replacePages(idx..<(idx + 1), with: newRefs)
         if meta.lastPageID == ref.id, !newRefs.contains(where: { $0.id == ref.id }) {
             meta.lastPageID = newRefs.first?.id
         }
         persistMeta()
-        rebuildDocument(preserveScroll: true)
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     }
 
@@ -70,11 +73,10 @@ extension EditorController {
         spaceMenu = nil
         let idx = pageID.flatMap { indexByID[$0] } ?? currentIndex
         guard idx >= 0, idx < meta.pages.count, idx < pages.count else { return }
-        let w = pages[idx].bounds(for: .cropBox).width
+        let w = displayedSize(pages[idx]).width
         let ref = PageRef(id: UUID(), kind: .blank(width: Double(w), height: Double(w * 297 / 210)))
-        meta.pages.insert(ref, at: idx + 1)
+        replacePages((idx + 1)..<(idx + 1), with: [ref])
         persistMeta()
-        rebuildDocument(preserveScroll: true)
         DispatchQueue.main.async { [weak self] in self?.goToPage(idx + 1) }
     }
 
@@ -169,17 +171,31 @@ extension EditorController: AIPageProvider {
     }
 
     func pageSize(of pageID: UUID) -> CGSize? {
-        page(for: pageID)?.bounds(for: .cropBox).size
+        page(for: pageID).map(displayedSize)
+    }
+
+    /// Displayed (overlay) size of a page: crop box, with width/height swapped for 90°/270° rotation.
+    func displayedSize(_ page: PDFPage) -> CGSize {
+        let b = page.bounds(for: .cropBox).size
+        return (page.rotation % 180 != 0) ? CGSize(width: b.height, height: b.width) : b
     }
 
     func renderPage(_ pageID: UUID, scale: CGFloat) -> UIImage? {
         guard let page = self.page(for: pageID) else { return nil }
-        let size = page.bounds(for: .cropBox).size
-        let s = max(scale, 0.1)
-        let px = CGSize(width: (size.width * s).rounded(), height: (size.height * s).rounded())
-        guard px.width >= 1, px.height >= 1 else { return nil }
-        let base = page.thumbnail(of: px, for: .cropBox)
+        let size = displayedSize(page)
+        guard size.width > 0, size.height > 0 else { return nil }
+        // Render only at the requested scale, capped at ~12 MP so a huge page never stalls the UI.
+        // (The AI module derives the scale from the returned image width.)
+        let maxPixels: CGFloat = 12_000_000
+        let s = min(max(scale, 0.1), sqrt(maxPixels / (size.width * size.height)))
+        let px = CGSize(width: max((size.width * s).rounded(), 1), height: max((size.height * s).rounded(), 1))
+        let base = page.thumbnail(of: px, for: .cropBox)   // single render of the PDF content
         let drawing = currentDrawing(for: pageID)
+        guard !drawing.strokes.isEmpty else { return base }
+        var inkImage: UIImage?
+        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+            inkImage = drawing.image(from: CGRect(origin: .zero, size: size), scale: s)
+        }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
@@ -187,11 +203,6 @@ extension EditorController: AIPageProvider {
             UIColor.white.setFill()
             ctx.fill(CGRect(origin: .zero, size: px))
             base.draw(in: CGRect(origin: .zero, size: px))
-            guard !drawing.strokes.isEmpty else { return }
-            var inkImage: UIImage?
-            UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-                inkImage = drawing.image(from: CGRect(origin: .zero, size: size), scale: s)
-            }
             inkImage?.draw(in: CGRect(origin: .zero, size: px))
         }
     }
@@ -277,7 +288,7 @@ extension EditorController: AIPageProvider {
         guard let page = pdfView.page(for: CGPoint(x: r.midX, y: r.midY), nearest: true),
               let id = pageID(for: page) else { return }
         let pr = pdfView.convert(r, to: page)
-        let size = page.bounds(for: .cropBox).size
+        let size = displayedSize(page)
         let region = overlayRect(fromPage: pr, page: page)
             .intersection(CGRect(origin: .zero, size: size))
         guard !region.isNull, region.width > 2, region.height > 2 else { return }

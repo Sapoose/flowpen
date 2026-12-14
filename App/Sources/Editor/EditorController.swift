@@ -34,6 +34,17 @@ struct SearchHit: Identifiable {
     let selection: PDFSelection
 }
 
+/// Holds a background task id so expiration and completion can both end it exactly once.
+@MainActor
+final class BackgroundTaskBox {
+    var id = UIBackgroundTaskIdentifier.invalid
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
 /// Brains of the editor: owns the PDFView, the per-page ink canvases, persistence,
 /// page operations and the `AIPageProvider` implementation.
 @MainActor
@@ -116,6 +127,7 @@ final class EditorController: NSObject, ObservableObject {
         sourceDocument = src
         ink = InkStore(folder: store.inkFolder(for: notebook.id))
         super.init()
+        sharedUndo.levelsOfUndo = 50
         configurePDFView()
         configureObservers()
         tools.onChange = { [weak self] in self?.applyTool() }
@@ -169,7 +181,7 @@ final class EditorController: NSObject, ObservableObject {
             MainActor.assumeIsolated { self?.scaleDidChange() }
         })
         observers.append(nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.saveAll() }
+            MainActor.assumeIsolated { self?.saveInBackground() }
         })
         observers.append(nc.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.trimMemory() }
@@ -330,13 +342,19 @@ final class EditorController: NSObject, ObservableObject {
     func rebuildDocument(preserveScroll: Bool = false) {
         let savedOffset = preserveScroll ? scrollView?.contentOffset : nil
         saveAllInk()
-        cancelSearch()
-        for o in overlays.values { sharedUndo.removeAllActions(withTarget: o.canvas) }
+        // Overlays whose disk drawing hasn't arrived yet: merge synchronously so no stroke is lost.
+        for id in Array(dirty) { forceSave(id) }
+        clearSearchHighlights()
+        searchResults = []
+        for o in overlays.values {
+            o.loadToken?.cancel()
+            sharedUndo.removeAllActions(withTarget: o.canvas)
+            o.canvas.delegate = nil
+        }
         sharedUndo.removeAllActions()
         overlays.removeAll()
         overlayLRU.removeAll()
         displayed.removeAll()
-        dirty.removeAll()
 
         let doc = PDFDocument()
         var newPages: [PDFPage] = []
@@ -365,6 +383,67 @@ final class EditorController: NSObject, ObservableObject {
             }
         }
         pageDidChange()
+    }
+
+    /// Replaces `meta.pages[range]` with `newRefs` by editing the live PDFDocument in place
+    /// (O(changed pages) page creation; id maps refreshed). Falls back to a full rebuild if needed.
+    func replacePages(_ range: Range<Int>, with newRefs: [PageRef]) {
+        guard let doc = pdfView.document, doc.pageCount == pages.count,
+              range.lowerBound >= 0, range.upperBound <= meta.pages.count else {
+            meta.pages.replaceSubrange(range, with: newRefs)
+            rebuildDocument(preserveScroll: true)
+            return
+        }
+        let savedOffset = scrollView?.contentOffset
+        let removedIDs = meta.pages[range].map(\.id)
+        let keptIDs = Set(newRefs.map(\.id))
+        clearSearchHighlights()
+        searchResults = []
+
+        // Release overlays of pages that disappear (their ink was already saved/split by the caller).
+        for id in removedIDs where !keptIDs.contains(id) {
+            if dirty.contains(id) { forceSave(id) }
+            if let o = overlays.removeValue(forKey: id) {
+                o.loadToken?.cancel()
+                sharedUndo.removeAllActions(withTarget: o.canvas)
+                o.canvas.delegate = nil
+            }
+            overlayLRU.removeAll { $0 == id }
+            displayed.remove(id)
+            thumbnails.invalidate(id)
+        }
+
+        // Keep pages that survive (same id), create only the new ones.
+        var reused: [UUID: PDFPage] = [:]
+        for i in range where keptIDs.contains(meta.pages[i].id) { reused[meta.pages[i].id] = pages[i] }
+        for i in range.reversed() { doc.removePage(at: i) }
+        var newPages: [PDFPage] = []
+        for (offset, ref) in newRefs.enumerated() {
+            let p = reused[ref.id] ?? makePage(for: ref)
+            doc.insert(p, at: range.lowerBound + offset)
+            newPages.append(p)
+        }
+        pages.replaceSubrange(range, with: newPages)
+        meta.pages.replaceSubrange(range, with: newRefs)
+        refreshIDMaps()
+        pageCount = pages.count
+        documentGeneration += 1
+        updateUndoState()
+        pdfView.layoutDocumentView()
+        if let off = savedOffset {
+            scrollView?.setContentOffset(off, animated: false)
+            DispatchQueue.main.async { [weak self] in self?.scrollView?.setContentOffset(off, animated: false) }
+        }
+        pageDidChange()
+    }
+
+    private func refreshIDMaps() {
+        idByPage.removeAll(keepingCapacity: true)
+        indexByID.removeAll(keepingCapacity: true)
+        for (i, p) in pages.enumerated() where i < meta.pages.count {
+            idByPage[ObjectIdentifier(p)] = meta.pages[i].id
+            indexByID[meta.pages[i].id] = i
+        }
     }
 
     func pageDidChange() {
@@ -407,7 +486,7 @@ final class EditorController: NSObject, ObservableObject {
         touch(id)
         loadDrawing(into: o)
         refreshMarkers(on: o)
-        evictIfNeeded()
+        evictIfNeeded(keep: id)
         return o
     }
 
@@ -416,11 +495,14 @@ final class EditorController: NSObject, ObservableObject {
         displayed.insert(o.pageID)
         o.markerScale = 1 / max(pdfView.scaleFactor, 0.05)
         applyCanvasScale(o)
+        if !o.isLoaded, o.loadToken?.isCancelled ?? true { loadDrawing(into: o) }
     }
 
     func overlayDidEnd(_ view: UIView) {
         guard let o = view as? PageOverlayView, overlays[o.pageID] === o else { return }
         displayed.remove(o.pageID)
+        // Not loaded and nothing drawn yet: skip decoding. (Dirty ones keep loading so they can merge + save.)
+        if !o.isLoaded, !dirty.contains(o.pageID) { o.loadToken?.cancel() }
         saveIfDirty(o.pageID)
         let screen = container.window?.screen.scale ?? 2
         if o.canvas.contentScaleFactor != screen { o.canvas.contentScaleFactor = screen }
@@ -432,37 +514,42 @@ final class EditorController: NSObject, ObservableObject {
         overlayLRU.append(id)
     }
 
-    private func evictIfNeeded() {
+    /// An overlay may be dropped only if PDFKit no longer shows it and it has no unsaved ink.
+    private func isEvictable(_ id: UUID, keep: UUID?) -> Bool {
+        guard id != keep, !displayed.contains(id), !dirty.contains(id), let o = overlays[id] else { return false }
+        return o.superview == nil
+    }
+
+    private func dropOverlay(_ id: UUID) {
+        if let o = overlays.removeValue(forKey: id) {
+            o.loadToken?.cancel()
+            sharedUndo.removeAllActions(withTarget: o.canvas)
+            o.canvas.delegate = nil
+        }
+        overlayLRU.removeAll { $0 == id }
+    }
+
+    private func evictIfNeeded(keep: UUID? = nil) {
         while overlays.count > maxCachedOverlays {
-            guard let victim = overlayLRU.first(where: { id in
-                !displayed.contains(id) && ((overlays[id]?.isLoaded ?? true) || !dirty.contains(id))
-            }) else { return }
-            saveIfDirty(victim)
-            if let o = overlays.removeValue(forKey: victim) {
-                sharedUndo.removeAllActions(withTarget: o.canvas)
-                o.canvas.delegate = nil
-            }
-            dirty.remove(victim)
-            overlayLRU.removeAll { $0 == victim }
+            guard let victim = overlayLRU.first(where: { isEvictable($0, keep: keep) }) else { return }
+            dropOverlay(victim)
         }
     }
 
     private func trimMemory() {
         saveAllInk()
-        for id in overlayLRU where !displayed.contains(id) {
-            if let o = overlays.removeValue(forKey: id) {
-                sharedUndo.removeAllActions(withTarget: o.canvas)
-                o.canvas.delegate = nil
-            }
-        }
+        for id in overlayLRU where isEvictable(id, keep: nil) { dropOverlay(id) }
         overlayLRU.removeAll { overlays[$0] == nil }
         thumbnails.removeAll()
     }
 
     private func loadDrawing(into o: PageOverlayView) {
         let id = o.pageID
-        ink.load(id) { [weak self, weak o] loaded in
-            guard let self, let o else { return }
+        o.loadToken?.cancel()
+        let token = InkLoadToken()
+        o.loadToken = token
+        ink.load(id, token: token) { [weak self, weak o] loaded in
+            guard let self, let o, o.loadToken === token else { return }
             let existing = o.canvas.drawing
             if let loaded {
                 let merged = existing.strokes.isEmpty ? loaded : loaded.appending(existing)
@@ -471,6 +558,7 @@ final class EditorController: NSObject, ObservableObject {
                 o.canvas.isLoadingDrawing = false
             }
             o.isLoaded = true
+            o.loadToken = nil
             if !existing.strokes.isEmpty {
                 self.dirty.insert(id)
                 self.scheduleSave()
@@ -550,9 +638,18 @@ final class EditorController: NSObject, ObservableObject {
     func saveIfDirty(_ id: UUID) {
         guard dirty.contains(id), let o = overlays[id], o.isLoaded else { return }
         dirty.remove(id)
-        let d = o.canvas.drawing
-        ink.write(d.strokes.isEmpty ? nil : d.dataRepresentation(), for: id)
+        ink.write(o.canvas.drawing, for: id)          // value copy; encoded on the ink queue
         thumbnails.invalidate(id)
+    }
+
+    /// Saves a dirty page even if its disk drawing hasn't loaded yet (merges disk + live strokes).
+    func forceSave(_ id: UUID) {
+        guard dirty.contains(id) else { return }
+        if overlays[id] != nil {
+            ink.write(currentDrawing(for: id), for: id)
+            thumbnails.invalidate(id)
+        }
+        dirty.remove(id)
     }
 
     func saveAllInk() {
@@ -563,10 +660,26 @@ final class EditorController: NSObject, ObservableObject {
         try? LibraryStore.shared.saveMeta(meta, for: notebookID)
     }
 
-    /// Saves ink and meta (dismiss, background).
+    /// Saves ink and meta (queues writes; does not block).
     func saveAll() {
         saveAllInk()
         persistMeta()
+    }
+
+    /// Dismiss: save and wait until the ink is on disk.
+    func saveAllAndFlush() {
+        saveAll()
+        for id in Array(dirty) { forceSave(id) }
+        ink.flush()
+    }
+
+    /// App going inactive: save inside a background task so the writes finish even if suspended.
+    func saveInBackground() {
+        let box = BackgroundTaskBox()
+        box.id = UIApplication.shared.beginBackgroundTask(withName: "FlowPen.saveInk") { MainActor.assumeIsolated { box.end() } }
+        saveAll()
+        for id in Array(dirty) { forceSave(id) }
+        ink.whenFlushed { box.end() }
     }
 
     /// Current drawing of a page: live canvas if loaded, otherwise from disk.
@@ -624,7 +737,8 @@ final class EditorController: NSObject, ObservableObject {
     @objc func handleLongPress(_ g: UILongPressGestureRecognizer) {
         guard g.state == .began else { return }
         let pt = g.location(in: pdfView)
-        guard let page = pdfView.page(for: pt, nearest: false), let id = pageID(for: page) else { return }
+        guard let page = pdfView.page(for: pt, nearest: false), let id = pageID(for: page),
+              page.rotation % 360 == 0 else { return }       // insert-space unsupported on rotated pages
         let pp = pdfView.convert(pt, to: page)
         let box = page.bounds(for: .cropBox)
         let y = box.maxY - pp.y

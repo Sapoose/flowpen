@@ -69,41 +69,68 @@ final class LibraryStore: ObservableObject {
     }
 
     /// Copies the PDF into the library and creates its notebook. Safe for security-scoped URLs.
+    /// Synchronous (used by seeding); prefer `importPDFAsync` from UI.
     @discardableResult
     func importPDF(from url: URL, title: String? = nil, folder: String? = nil) throws -> Notebook {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-
-        guard let doc = PDFDocument(url: url) else { throw ImportError.unreadable }
-        if doc.isLocked { throw ImportError.locked }
-
         let id = UUID()
-        let dir = self.folder(for: id)
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        try fm.createDirectory(at: inkFolder(for: id), withIntermediateDirectories: true)
-        try fm.createDirectory(at: aiFolder(for: id), withIntermediateDirectories: true)
-        try fm.copyItem(at: url, to: pdfURL(for: id))
+        let count = try Self.prepareFiles(source: url, id: id, root: root)
+        return register(id: id, url: url, title: title, folder: folder, pageCount: count)
+    }
 
-        let pages = (0..<doc.pageCount).map { PageRef(id: UUID(), kind: .pdf(index: $0, crop: nil)) }
-        try saveMeta(NotebookMeta(pages: pages, lastPageID: nil), for: id)
+    /// Same as `importPDF`, but copying, parsing and the cover thumbnail run off the main thread.
+    @discardableResult
+    func importPDFAsync(from url: URL, title: String? = nil, folder: String? = nil) async throws -> Notebook {
+        let id = UUID()
+        let root = self.root
+        let count = try await Task.detached(priority: .userInitiated) {
+            try LibraryStore.prepareFiles(source: url, id: id, root: root)
+        }.value
+        return register(id: id, url: url, title: title, folder: folder, pageCount: count)
+    }
 
+    private func register(id: UUID, url: URL, title: String?, folder: String?, pageCount: Int) -> Notebook {
         let colors = Theme.TileColor.allCases
         let name = title ?? url.deletingPathExtension().lastPathComponent
         let nb = Notebook(id: id, title: name,
                           color: colors[abs(name.hashValue) % colors.count],
                           symbol: Theme.tileSymbols[0],
                           folder: folder, createdAt: Date(), openedAt: Date(),
-                          pageCount: pages.count)
+                          pageCount: pageCount)
         notebooks.insert(nb, at: 0)
         saveIndex()
-        writeCover(for: id, from: doc)
         return nb
     }
 
-    private func writeCover(for id: UUID, from doc: PDFDocument) {
-        guard let page = doc.page(at: 0) else { return }
-        let img = page.thumbnail(of: CGSize(width: 360, height: 480), for: .cropBox)
-        try? img.jpegData(compressionQuality: 0.8)?.write(to: coverURL(for: id), options: .atomic)
+    /// Heavy, thread-safe part of an import. Removes the notebook folder again if anything fails.
+    nonisolated private static func prepareFiles(source url: URL, id: UUID, root: URL) throws -> Int {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+        let fm = FileManager.default
+        guard let doc = PDFDocument(url: url) else { throw ImportError.unreadable }
+        if doc.isLocked { throw ImportError.locked }
+
+        let dir = root.appendingPathComponent(id.uuidString, isDirectory: true)
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: dir.appendingPathComponent("ink", isDirectory: true), withIntermediateDirectories: true)
+            try fm.createDirectory(at: dir.appendingPathComponent("ai", isDirectory: true), withIntermediateDirectories: true)
+            try fm.copyItem(at: url, to: dir.appendingPathComponent("document.pdf"))
+
+            let pages = (0..<doc.pageCount).map { PageRef(id: UUID(), kind: .pdf(index: $0, crop: nil)) }
+            let data = try JSONEncoder.flowpen.encode(NotebookMeta(pages: pages, lastPageID: nil))
+            try data.write(to: dir.appendingPathComponent("meta.json.bak"), options: .atomic)
+            try data.write(to: dir.appendingPathComponent("meta.json"), options: .atomic)
+
+            if let page = doc.page(at: 0) {
+                let img = page.thumbnail(of: CGSize(width: 360, height: 480), for: .cropBox)
+                try? img.jpegData(compressionQuality: 0.8)?.write(to: dir.appendingPathComponent("cover.jpg"), options: .atomic)
+            }
+            return pages.count
+        } catch {
+            try? fm.removeItem(at: dir)
+            throw error
+        }
     }
 
     func cover(for id: UUID) -> UIImage? { UIImage(contentsOfFile: coverURL(for: id).path) }
@@ -132,12 +159,24 @@ final class LibraryStore: ObservableObject {
     // MARK: Meta
 
     func meta(for id: UUID) -> NotebookMeta? {
-        guard let data = try? Data(contentsOf: metaURL(for: id)) else { return nil }
-        return try? JSONDecoder.flowpen.decode(NotebookMeta.self, from: data)
+        let url = metaURL(for: id)
+        let bak = url.appendingPathExtension("bak")
+        if let data = try? Data(contentsOf: url) {
+            if let m = try? JSONDecoder.flowpen.decode(NotebookMeta.self, from: data) { return m }
+            // Keep the unreadable file for inspection, then fall back to the backup.
+            let corrupt = folder(for: id).appendingPathComponent("meta.corrupt.json")
+            try? fm.removeItem(at: corrupt)
+            try? fm.copyItem(at: url, to: corrupt)
+        }
+        guard let data = try? Data(contentsOf: bak),
+              let m = try? JSONDecoder.flowpen.decode(NotebookMeta.self, from: data) else { return nil }
+        try? data.write(to: url, options: .atomic)
+        return m
     }
 
     func saveMeta(_ meta: NotebookMeta, for id: UUID) throws {
         let data = try JSONEncoder.flowpen.encode(meta)
+        try data.write(to: metaURL(for: id).appendingPathExtension("bak"), options: .atomic)
         try data.write(to: metaURL(for: id), options: .atomic)
         if let i = notebooks.firstIndex(where: { $0.id == id }), notebooks[i].pageCount != meta.pages.count {
             notebooks[i].pageCount = meta.pages.count

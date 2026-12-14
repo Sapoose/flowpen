@@ -212,7 +212,7 @@ struct EditorView: View {
     }
 
     private func close() {
-        editor.saveAll()
+        editor.saveAllAndFlush()
         dismiss()
     }
 }

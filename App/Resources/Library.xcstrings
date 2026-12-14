@@ -560,6 +560,16 @@
           }
         }
       }
+    },
+    "Importing…": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İçe aktarılıyor…"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
