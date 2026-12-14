@@ -99,6 +99,7 @@ final class EditorController: NSObject, ObservableObject {
     weak var observedScrollView: UIScrollView?
     var observers: [NSObjectProtocol] = []
     var cancellables = Set<AnyCancellable>()
+    private var lastAppliedSideMargin: CGFloat = -1
     /// Extra top content inset so the first page starts below the top bar / top-docked toolbar.
     var useTopInset = true
 
@@ -206,13 +207,19 @@ final class EditorController: NSObject, ObservableObject {
         guard w > 0 else { return }
         // Pages fill the width with comfortable margins (portrait first); cap page width at 900.
         let side = max(28, (w - 900) / 2)
-        if abs(pdfView.pageBreakMargins.left - side) > 0.5 {
+        if abs(lastAppliedSideMargin - side) > 0.5 {
+            lastAppliedSideMargin = side
             pdfView.pageBreakMargins = UIEdgeInsets(top: 8, left: side, bottom: 8, right: side)
             pdfView.layoutDocumentView()
             // Re-run size-to-fit so the new margins are respected (otherwise the first page
             // keeps the pre-margin scale and looks zoomed in / off-centre).
-            pdfView.autoScales = false
-            pdfView.autoScales = true
+            // Deferred so we never re-enter layout from inside layoutSubviews.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.pdfView.autoScales = false
+                self.pdfView.autoScales = true
+                self.updateScaleLimits()
+            }
         }
         updateScaleLimits()
         installScrollObserverIfNeeded()
