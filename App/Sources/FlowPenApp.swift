@@ -5,7 +5,7 @@ struct FlowPenApp: App {
     var body: some Scene {
         WindowGroup {
             Text("FlowPen")
-                .font(.largeTitle)
+                .font(Theme.Font.display)
                 .accessibilityIdentifier("bootLabel")
         }
     }
