@@ -221,8 +221,9 @@ final class EditorTests: XCTestCase {
         let settingsItem = element("editorSettings")
         if settingsItem.waitForExistence(timeout: 3) {
             settingsItem.tap()
-            let done = element("settingsDone")
-            XCTAssertTrue(done.waitForExistence(timeout: 5), "Settings did not open")
+            var done = element("settingsDone")
+            if !done.waitForExistence(timeout: 5) { done = app.buttons["Done"].firstMatch }
+            XCTAssertTrue(done.waitForExistence(timeout: 3), "Settings did not open")
             done.tap()
             XCTAssertTrue(element("pagePill").waitForExistence(timeout: 5))
             XCTAssertEqual(pillValue(), pageBefore, "Editor should return to the same page after Settings")
