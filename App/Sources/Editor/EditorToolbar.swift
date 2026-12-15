@@ -23,8 +23,7 @@ struct EditorToolbar: View {
             toolButton(.eraser)
             toolButton(.lasso)
             separator
-            aiLassoButton
-            aiPageButton
+            aiGroup
             separator
             undoButton
             redoButton
@@ -90,7 +89,7 @@ struct EditorToolbar: View {
         case .highlighter: return "highlighter"
         case .eraser: return tools.eraserMode == .stroke ? "eraser.line.dashed" : "eraser"
         case .lasso: return "lasso"
-        case .aiLasso: return "wand.and.sparkles"
+        case .aiLasso: return "text.viewfinder"   // not used: AI lasso uses the FlowNib asset
         }
     }
 
@@ -138,20 +137,20 @@ struct EditorToolbar: View {
         } label: {
             ZStack {
                 RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                    .fill(active ? Theme.Colors.accentSoft : Color.clear)
+                    .fill(active ? Theme.Colors.accent : Color.clear)
                     .frame(width: Theme.Size.toolHighlight, height: Theme.Size.toolHighlight)
+                    .scaleEffect(active ? 1.04 : 1)
                 let icon = Image(systemName: symbol(for: tool))
                     .font(.system(size: 20, weight: .regular))
-                    .foregroundStyle(active ? Theme.Colors.accent : Theme.Colors.textSecondary)
-                    .offset(y: active ? -1 : 0)
-                    .scaleEffect(active ? 1.06 : 1)
+                    .foregroundStyle(active ? Theme.Colors.onAccent : Theme.Colors.textPrimary)
+                    .scaleEffect(active ? 1.04 : 1)
                 if let dot = colorDot(for: tool) {
                     let stack = isHorizontal ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
                     stack {
                         icon
                         Circle()
                             .fill(dot)
-                            .overlay(Circle().strokeBorder(Theme.Colors.rule, lineWidth: 0.5))
+                            .overlay(Circle().strokeBorder(Theme.Colors.surfaceRaised, lineWidth: 1))
                             .frame(width: 5, height: 5)
                     }
                 } else {
@@ -169,10 +168,21 @@ struct EditorToolbar: View {
         .popover(isPresented: optionsBinding(tool), arrowEdge: popoverEdge) {
             ToolOptionsView(tool: tool, tools: tools, settings: settings)
                 .presentationCompactAdaptation(.popover)
+                .presentationBackground(Theme.Colors.surfaceRaised)
         }
     }
 
     // MARK: AI (solid AI accent, never a gradient)
+
+    /// The two AI buttons grouped on a soft AI plate (horizontal when top-docked, vertical on the sides).
+    private var aiGroup: some View {
+        let layout = isHorizontal ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+        return layout {
+            aiLassoButton
+            aiPageButton
+        }
+        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Theme.Colors.aiSoft))
+    }
 
     private var aiLassoButton: some View {
         let active = tools.tool == .aiLasso
@@ -181,19 +191,20 @@ struct EditorToolbar: View {
         } label: {
             ZStack {
                 RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                    .fill(active ? EditorStyle.aiSoft : Color.clear)
+                    .fill(active ? Theme.Colors.ai : Color.clear)
                     .frame(width: Theme.Size.toolHighlight, height: Theme.Size.toolHighlight)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                            .strokeBorder(active ? EditorStyle.ai : Color.clear, lineWidth: Theme.Line.rule)
-                            .frame(width: Theme.Size.toolHighlight, height: Theme.Size.toolHighlight)
-                    )
-                Image(systemName: "wand.and.sparkles")
-                    .font(.system(size: 20, weight: .regular))
-                    .foregroundStyle(EditorStyle.ai)
+                    .scaleEffect(active ? 1.04 : 1)
+                Image("FlowNib.outline")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 22, height: 22)
+                    .foregroundStyle(active ? Theme.Colors.onAi : Theme.Colors.aiLine)
+                    .scaleEffect(active ? 1.04 : 1)
             }
             .frame(width: Theme.Size.hitTarget, height: Theme.Size.hitTarget)
             .contentShape(Rectangle())
+            .animation(Theme.Motion.bouncy, value: active)
         }
         .buttonStyle(.plain)
         .opacity(ai.isBusy ? 0.5 : 1)
@@ -206,9 +217,9 @@ struct EditorToolbar: View {
         Button {
             editor.requestFullPageAI()
         } label: {
-            Image(systemName: "sparkles")
+            Image(systemName: "text.viewfinder")
                 .font(.system(size: 20, weight: .regular))
-                .foregroundStyle(EditorStyle.ai)
+                .foregroundStyle(Theme.Colors.aiLine)
                 .frame(width: Theme.Size.hitTarget, height: Theme.Size.hitTarget)
                 .contentShape(Rectangle())
         }
@@ -224,7 +235,7 @@ struct EditorToolbar: View {
         Button { editor.undo() } label: {
             Image(systemName: "arrow.uturn.backward")
                 .font(.system(size: 18, weight: .regular))
-                .foregroundStyle(Theme.Colors.textSecondary)
+                .foregroundStyle(Theme.Colors.textPrimary)
                 .frame(width: Theme.Size.hitTarget, height: Theme.Size.hitTarget)
                 .contentShape(Rectangle())
         }
@@ -240,7 +251,7 @@ struct EditorToolbar: View {
         Button { editor.redo() } label: {
             Image(systemName: "arrow.uturn.forward")
                 .font(.system(size: 18, weight: .regular))
-                .foregroundStyle(Theme.Colors.textSecondary)
+                .foregroundStyle(Theme.Colors.textPrimary)
                 .frame(width: Theme.Size.hitTarget, height: Theme.Size.hitTarget)
                 .contentShape(Rectangle())
         }
@@ -337,7 +348,12 @@ struct ToolOptionsView: View {
                             .frame(width: 30, height: 18)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(selected ? Theme.Colors.ruleStrong : Color.clear, lineWidth: 1.5)
+                                    .strokeBorder(selected ? Theme.Colors.surfaceRaised : Color.clear, lineWidth: 2)
+                                    .padding(-2)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .strokeBorder(selected ? Theme.Colors.ruleStrong : Color.clear, lineWidth: 2)
                                     .padding(-4)
                             )
                             .frame(width: 40, height: 32)
@@ -388,8 +404,9 @@ struct ToolOptionsView: View {
             ZStack {
                 Circle().fill(color).frame(width: 30, height: 30)
                 if selected {
-                    Circle().strokeBorder(Color.white, lineWidth: 2).frame(width: 30, height: 30)
-                    Circle().strokeBorder(color, lineWidth: 2).frame(width: 36, height: 36)
+                    // 2 pt surfaceRaised gap, then a 2 pt ruleStrong ring outside it.
+                    Circle().strokeBorder(Theme.Colors.surfaceRaised, lineWidth: 2).frame(width: 34, height: 34)
+                    Circle().strokeBorder(Theme.Colors.ruleStrong, lineWidth: 2).frame(width: 38, height: 38)
                 }
             }
             .frame(width: 38, height: 38)
@@ -410,6 +427,10 @@ struct ToolOptionsView: View {
                         .background(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(selected == i ? Theme.Colors.accentSoft : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(selected == i ? Theme.Colors.ruleStrong : Color.clear, lineWidth: 1)
                         )
                         .contentShape(Rectangle())
                 }

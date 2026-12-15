@@ -43,7 +43,7 @@ final class LibraryTests: XCTestCase {
 
     func testLibraryDark() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-uitest", "-AppleInterfaceStyle", "Dark"]
+        app.launchArguments = ["-uitest", "-dark"]
         app.launch()
         XCTAssertTrue(app.buttons["notebookTile-Calculus Sample"].waitForExistence(timeout: 30))
         attach(app, "13-library-dark")

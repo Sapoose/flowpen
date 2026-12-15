@@ -138,6 +138,8 @@ final class PageOverlayView: UIView {
     }
 
     private var markers: [MarginMarkerButton] = []
+    private var spaceEdges: [CAShapeLayer] = []
+    private var spaceLabel: UILabel?
     private var markerSignature = ""
 
     init(pageID: UUID, undoManager: UndoManager) {
@@ -168,6 +170,7 @@ final class PageOverlayView: UIView {
         // 1 pt page edge at constant on-screen width (Theme v2: pages are outlined).
         layer.borderColor = UIColor(Theme.Colors.pageEdge).resolvedColor(with: traitCollection).cgColor
         layer.borderWidth = Theme.Line.rule * markerScale
+        layoutSolutionSpace()
         layoutMarkers()
     }
 
@@ -213,6 +216,63 @@ final class PageOverlayView: UIView {
         }
     }
 
+    // MARK: Solution space decor (overlay only; never drawn into the PDF / exports)
+
+    /// Dashed top/bottom edges (#1B1915 @ 30%, [4, 4]) and, for a freshly inserted block,
+    /// a "SOLUTION SPACE" corner label that fades after 2 s.
+    func showSolutionSpaceDecor(label showLabel: Bool) {
+        if spaceEdges.isEmpty {
+            for _ in 0..<2 {
+                let l = CAShapeLayer()
+                l.strokeColor = UIColor(red: 0x1B / 255, green: 0x19 / 255, blue: 0x15 / 255, alpha: 0.30).cgColor
+                l.fillColor = nil
+                layer.addSublayer(l)
+                spaceEdges.append(l)
+            }
+        }
+        if showLabel, spaceLabel == nil {
+            let label = UILabel()
+            let font = UIFont.monospacedSystemFont(ofSize: 11, weight: .medium)
+            label.attributedText = NSAttributedString(
+                string: String(localized: "SOLUTION SPACE", table: "Editor"),
+                attributes: [.font: font, .kern: 0.8,
+                             .foregroundColor: UIColor(red: 0x8C / 255, green: 0x85 / 255, blue: 0x7A / 255, alpha: 1)])
+            label.sizeToFit()
+            label.isUserInteractionEnabled = false
+            label.accessibilityIdentifier = "solutionSpaceLabel"
+            addSubview(label)
+            spaceLabel = label
+            UIView.animate(withDuration: 0.4, delay: 2, options: [.curveEaseOut, .allowUserInteraction]) {
+                label.alpha = 0
+            } completion: { [weak self, weak label] _ in
+                label?.removeFromSuperview()
+                if self?.spaceLabel === label { self?.spaceLabel = nil }
+            }
+        }
+        setNeedsLayout()
+    }
+
+    private func layoutSolutionSpace() {
+        guard !spaceEdges.isEmpty else { return }
+        let w = Theme.Line.rule * markerScale
+        let ys = [w / 2, bounds.height - w / 2]
+        for (l, y) in zip(spaceEdges, ys) {
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: 0, y: y))
+            path.addLine(to: CGPoint(x: bounds.width, y: y))
+            l.path = path.cgPath
+            l.lineWidth = w
+            l.lineDashPattern = [NSNumber(value: Double(4 * markerScale)), NSNumber(value: Double(4 * markerScale))]
+            l.frame = bounds
+        }
+        if let label = spaceLabel {
+            label.transform = CGAffineTransform(scaleX: markerScale, y: markerScale)
+            let size = label.bounds.size
+            label.center = CGPoint(x: 10 * markerScale + size.width * markerScale / 2,
+                                   y: 10 * markerScale + size.height * markerScale / 2)
+        }
+    }
+
     // MARK: Flash
 
     /// Briefly outlines a region (after AI reveal).
@@ -255,11 +315,10 @@ final class MarginMarkerButton: UIControl {
         layer.shadowRadius = 2
         layer.shadowOffset = CGSize(width: 0, height: 1)
 
-        let config = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
-        let icon = UIImageView(image: UIImage(systemName: "sparkle", withConfiguration: config))
-        icon.tintColor = EditorStyle.aiUIColor
-        icon.contentMode = .center
-        icon.frame = bounds
+        let icon = UIImageView(image: UIImage(named: "FlowNib")?.withRenderingMode(.alwaysTemplate))
+        icon.tintColor = UIColor(red: 0x2F / 255, green: 0x3F / 255, blue: 0xD0 / 255, alpha: 0.75)
+        icon.contentMode = .scaleAspectFit
+        icon.frame = bounds.insetBy(dx: 5, dy: 5)
         icon.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         icon.isUserInteractionEnabled = false
         addSubview(icon)

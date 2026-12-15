@@ -35,6 +35,9 @@ struct AIHistoryView: View {
                                              page: controller.provider?.pageNumber(of: t.pageID))
                             }
                             .buttonStyle(.plain)
+                            .listRowBackground(Theme.Colors.surface)
+                            .listRowSeparatorTint(Theme.Colors.rule)
+                            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                             .accessibilityIdentifier("aiHistoryRow")
                         }
                         .onDelete { offsets in
@@ -43,29 +46,48 @@ struct AIHistoryView: View {
                             withAnimation { ids.forEach(controller.deleteThread) }
                         }
                     }
-                    .listStyle(.insetGrouped)
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                 }
             }
-            .navigationTitle(AIL.t("Questions"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.Colors.bg)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
                     Picker(AIL.t("Scope"), selection: $scope) {
                         Text(AIL.t("This page")).tag(Scope.page)
                         Text(AIL.t("All")).tag(Scope.all)
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 240)
+                    .frame(maxWidth: 320)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
                     .accessibilityIdentifier("aiHistoryScope")
+                    AIHairline()
+                }
+                .frame(maxWidth: .infinity)
+                .background(Theme.Colors.bg)
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Theme.Colors.bg, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text(AIL.t("Questions"))
+                        .font(Theme.Font.title)
+                        .foregroundStyle(Theme.Colors.textPrimary)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { dismiss() } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(Theme.Colors.textSecondary)
-                            .frame(width: 30, height: 30)
-                            .background(Circle().fill(Theme.Colors.surfaceSunken))
+                            .frame(width: 40, height: 40)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Theme.Colors.surface))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Theme.Colors.rule, lineWidth: Theme.Line.rule))
                     }
+                    .buttonStyle(.plain)
                     .accessibilityLabel(AIL.t("Close"))
                     .accessibilityIdentifier("aiHistoryClose")
                 }
@@ -77,9 +99,12 @@ struct AIHistoryView: View {
 
     private var empty: some View {
         VStack(spacing: 14) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 40))
-                .foregroundStyle(AIStyle.accent)
+            Image("FlowNib")
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 40, height: 40)
+                .foregroundStyle(Theme.Colors.ai)
             Text(AIL.t("No questions yet. Circle a region with the AI pen."))
                 .font(Theme.Font.callout)
                 .foregroundStyle(Theme.Colors.textSecondary)
@@ -128,11 +153,14 @@ private struct AIHistoryRow: View {
             VStack(alignment: .trailing, spacing: 4) {
                 if let page {
                     Text(AIL.t("p. \(page)"))
-                        .font(Theme.Font.number)
+                        .font(Theme.Font.eyebrow)
+                        .textCase(.uppercase)
+                        .tracking(0.8)
                         .foregroundStyle(Theme.Colors.textSecondary)
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 6)
                         .frame(height: 20)
-                        .background(Capsule().fill(Theme.Colors.surfaceSunken))
+                        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .strokeBorder(Theme.Colors.rule, lineWidth: Theme.Line.rule))
                 }
                 Text(thread.createdAt, format: .relative(presentation: .named))
                     .font(Theme.Font.footnote)

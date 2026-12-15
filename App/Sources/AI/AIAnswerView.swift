@@ -126,8 +126,16 @@ struct AIAnswerContainer: View {
     private func defaultCardOrigin() -> CGPoint {
         let w = cardWidth, margin: CGFloat = 16
         let top = Theme.Size.topBarHeight + 12
+        let estimatedH = min(cardMaxHeight, max(cardHeight, 280))
         if let sel = controller.selection, !sel.isFullPage,
            let r = controller.provider?.rectOnScreen(pageID: sel.pageID, region: sel.region) {
+            if isPortrait {
+                // Portrait: below the selection at the right; flip above if it doesn't fit.
+                let x = size.width - w - margin
+                var y = r.maxY + 16
+                if y + estimatedH > size.height - margin { y = r.minY - 16 - estimatedH }
+                return CGPoint(x: x, y: max(top, y))
+            }
             var x = r.maxX + 16
             if x + w > size.width - margin { x = r.minX - 16 - w }
             if x < margin { x = size.width - w - margin }
@@ -225,8 +233,8 @@ struct AIAnswerContent: View {
 
     private var sheetHandle: some View {
         Capsule()
-            .fill(Theme.Colors.textTertiary.opacity(0.6))
-            .frame(width: 36, height: 5)
+            .fill(Theme.Colors.rule)
+            .frame(width: 40, height: 5)
             .frame(maxWidth: .infinity)
             .frame(height: 16)
             .contentShape(Rectangle())
@@ -234,34 +242,50 @@ struct AIAnswerContent: View {
             .accessibilityIdentifier("aiSheetHandle")
     }
 
+    /// "P. 12 · Summarize"
+    private var eyebrow: String {
+        guard let t = controller.thread else { return "" }
+        let action = AIQuickAction.from(t.messages.first?.mode)?.label ?? AIQuickAction.custom.label
+        if let n = controller.provider?.pageNumber(of: t.pageID) {
+            return AIL.t("P. \(n) · \(action)")
+        }
+        return action
+    }
+
     private var header: some View {
         HStack(spacing: 10) {
             if let t = controller.thread {
-                AIThumbnail(controller: controller, thread: t, side: 32, radius: 4)
+                AIThumbnail(controller: controller, thread: t, side: 34, radius: 6)
             }
-            Text(controller.title)
-                .font(Theme.Font.serifHeadline)
-                .foregroundStyle(Theme.Colors.textPrimary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text("AI").aiStamp()
+                    Text(eyebrow)
+                        .font(Theme.Font.eyebrow)
+                        .textCase(.uppercase)
+                        .tracking(0.8)
+                        .foregroundStyle(Theme.Colors.textTertiary)
+                        .lineLimit(1)
+                }
+                Text(controller.title)
+                    .font(Theme.Font.serifHeadline)
+                    .foregroundStyle(Theme.Colors.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
             if let name = AIModelName.display(controller.model) {
                 Text(name)
                     .font(Theme.Font.eyebrow)
                     .textCase(.uppercase)
                     .tracking(0.8)
-                    .foregroundStyle(AIStyle.line)
+                    .foregroundStyle(Theme.Colors.textSecondary)
                     .padding(.horizontal, 6)
-                    .frame(height: 18)
-                    .background(RoundedRectangle(cornerRadius: Theme.Radius.stamp, style: .continuous)
-                        .fill(AIStyle.accentSoft))
-                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.stamp, style: .continuous)
-                        .strokeBorder(AIStyle.line.opacity(0.35), lineWidth: AIStyle.hairline))
+                    .frame(height: 20)
+                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .strokeBorder(Theme.Colors.rule, lineWidth: Theme.Line.rule))
                     .accessibilityIdentifier("aiModelBadge")
             }
             Spacer(minLength: 4)
-            headerButton(symbol: "clock.arrow.circlepath", label: AIL.t("History"), id: "aiHistoryButton") {
-                controller.historyPresented = true
-            }
             headerButton(symbol: modeToggleSymbol, label: modeToggleLabel, id: "aiModeToggle") {
                 controller.toggleAnswerMode()
             }
@@ -272,7 +296,7 @@ struct AIAnswerContent: View {
         }
         .padding(.leading, 16)
         .padding(.trailing, 8)
-        .frame(height: 52)
+        .frame(height: 58)
         .contentShape(Rectangle())
         .gesture(dragGesture, including: headerDrag == nil ? .subviews : .all)
     }
@@ -388,9 +412,19 @@ struct AIAnswerContent: View {
                             .accessibilityIdentifier("aiFollowup-\(f.rawValue)")
                         }
                     }
-                    .padding(.horizontal, 16)
                     .padding(.vertical, 1)
                 }
+                .contentMargins(.horizontal, 16, for: .scrollContent)
+                // Soft edge so a chip never looks cut mid-word at the panel edge.
+                .mask(
+                    HStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 12)
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 28)
+                    }
+                )
                 .padding(.horizontal, -16)
             } else if controller.isStreaming {
                 Button { controller.cancel() } label: {
@@ -427,14 +461,14 @@ struct AIAnswerContent: View {
             Spacer(minLength: 8)
             if controller.model != "opus" {
                 Button { controller.strongerSolve() } label: {
-                    Label(AIL.t("Stronger solve"), systemImage: "bolt.circle")
-                        .font(Theme.Font.chip)
+                    Label(AIL.t("Stronger solve"), systemImage: "bolt")
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(AIStyle.line)
                         .padding(.horizontal, 12)
-                        .frame(height: 32)
-                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+                        .frame(height: 38)
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .strokeBorder(AIStyle.line, lineWidth: Theme.Line.rule))
-                        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .buttonStyle(AIChipButtonStyle())
                 .accessibilityIdentifier("aiStrongerButton")
@@ -446,11 +480,12 @@ struct AIAnswerContent: View {
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 17, weight: .regular))
-                .foregroundStyle(active ? Theme.Colors.accent : Theme.Colors.textSecondary)
-                .frame(width: 36, height: 36)
-                .background(Circle().fill(active ? Theme.Colors.accentSoft : Theme.Colors.surfaceSunken))
-                .contentShape(Circle())
+                .font(.system(size: 16, weight: .regular))
+                .foregroundStyle(active ? Theme.Colors.textPrimary : Theme.Colors.textSecondary)
+                .frame(width: 38, height: 38)
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(active ? Theme.Colors.ruleStrong : Theme.Colors.rule, lineWidth: Theme.Line.rule))
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
         .frame(width: 44, height: 44)
@@ -473,21 +508,12 @@ struct AIAnswerContent: View {
                 .padding(.leading, 16)
                 .accessibilityIdentifier("aiFollowupField")
             AIMicButton(dictation: dictation, identifier: "aiFollowupMic") { followupText = $0 }
-            Button(action: send) {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(AIStyle.accent)
-                    .opacity(canSend ? 1 : 0.3)
-            }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .padding(.trailing, 8)
-            .accessibilityLabel(AIL.t("Send"))
-            .accessibilityIdentifier("aiFollowupSend")
+            AISendButton(enabled: canSend, identifier: "aiFollowupSend", action: send)
+                .padding(.trailing, 6)
         }
-        .frame(height: 44)
+        .frame(height: 46)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous)
-            .fill(Theme.Colors.surfaceSunken))
+            .fill(Theme.Colors.bg))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous)
             .strokeBorder(Theme.Colors.rule, lineWidth: AIStyle.hairline))
         .disabled(controller.thread == nil)

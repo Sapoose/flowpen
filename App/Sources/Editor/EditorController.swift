@@ -111,6 +111,8 @@ final class EditorController: NSObject, ObservableObject {
     var observers: [NSObjectProtocol] = []
     var cancellables = Set<AnyCancellable>()
     private var lastAppliedSideMargin: CGFloat = -1
+    /// Solution-space blocks inserted this session whose corner label hasn't been shown yet.
+    var freshSpaceIDs: Set<UUID> = []
     /// Extra top content inset so the first page starts below the top bar / top-docked toolbar.
     var useTopInset = true
 
@@ -486,6 +488,9 @@ final class EditorController: NSObject, ObservableObject {
         touch(id)
         loadDrawing(into: o)
         refreshMarkers(on: o)
+        if let i = indexByID[id], i < meta.pages.count, case .blank = meta.pages[i].kind {
+            o.showSolutionSpaceDecor(label: freshSpaceIDs.remove(id) != nil)
+        }
         evictIfNeeded(keep: id)
         return o
     }

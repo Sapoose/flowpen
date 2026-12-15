@@ -14,12 +14,34 @@ struct ColorIconSheet: View {
     private let iconColumns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 6)
 
     var body: some View {
-        NavigationStack {
+        sheetContent
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+            .modifier(FormSizing())
+            .accessibilityIdentifier("colorIconSheet")
+    }
+
+    private var sheetContent: some View {
+        VStack(spacing: 0) {
+            HStack {
+                L("Color & Icon").font(Theme.Font.title).foregroundStyle(Theme.Colors.textPrimary)
+                Spacer()
+                Button { dismiss() } label: {
+                    L("Done").font(Theme.Font.subhead).foregroundStyle(Theme.Colors.textPrimary)
+                        .padding(.horizontal, 6).frame(minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("colorSheetDone")
+            }
+            .padding(.horizontal, Theme.Space.xl)
+            .padding(.top, Theme.Space.l)
+            .ruleBelow()
+
             ScrollView {
                 VStack(spacing: Theme.Space.xl) {
                     TileCover(notebook: notebook, showsBadge: false)
                         .frame(width: 120)
-                        .padding(.top, Theme.Space.s)
+                        .padding(.top, Theme.Space.l)
 
                     HStack(spacing: 14) {
                         ForEach(Theme.TileColor.allCases) { color in
@@ -36,21 +58,8 @@ struct ColorIconSheet: View {
                 .padding(.horizontal, Theme.Space.xl)
                 .padding(.bottom, Theme.Space.xl)
             }
-            .background(Theme.Colors.bg)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    L("Color & Icon").font(Theme.Font.title).foregroundStyle(Theme.Colors.textPrimary)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button { dismiss() } label: { L("Done") }
-                        .accessibilityIdentifier("colorSheetDone")
-                }
-            }
         }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        .accessibilityIdentifier("colorIconSheet")
+        .background(Theme.Colors.bg)
     }
 
     private func swatch(_ color: Theme.TileColor) -> some View {
@@ -102,5 +111,16 @@ struct ColorIconSheet: View {
         .accessibilityIdentifier("iconCell-\(symbol)")
         .accessibilityLabel(Text(symbol))
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// iOS 18+: size sheets like a form so they are not stretched on iPad.
+struct FormSizing: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.presentationSizing(.form)
+        } else {
+            content
+        }
     }
 }

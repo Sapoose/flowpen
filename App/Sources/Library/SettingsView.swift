@@ -11,15 +11,30 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            HStack {
+                L("Settings").font(Theme.Font.title).foregroundStyle(Theme.Colors.textPrimary)
+                Spacer()
+                Button { dismiss() } label: {
+                    L("Done").font(Theme.Font.subhead).foregroundStyle(Theme.Colors.textPrimary)
+                        .padding(.horizontal, 6).frame(minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settingsDone")
+            }
+            .padding(.horizontal, Theme.Space.xl)
+            .padding(.top, Theme.Space.l)
+            .ruleBelow()
+
             Form {
                 Section {
                     Toggle(isOn: $settings.autoReturnToPen) {
                         L("Return to pen after eraser")
                     }
                     .accessibilityIdentifier("autoReturnToggle")
+                    .listRowBackground(Theme.Colors.surface)
                 } header: {
-                    L("Pencil")
+                    eyebrow("Pencil")
                 } footer: {
                     L("After a double-tap switches to the eraser, go back to the previous tool when the Pencil lifts.")
                 }
@@ -34,8 +49,9 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("toolbarDockPicker")
+                    .listRowBackground(Theme.Colors.surface)
                 } header: {
-                    L("Toolbar")
+                    eyebrow("Toolbar")
                 }
 
                 AISettingsSection()
@@ -49,22 +65,26 @@ struct SettingsView: View {
                             .monospacedDigit()
                     }
                     .accessibilityElement(children: .combine)
+                    .listRowBackground(Theme.Colors.surface)
                 } header: {
-                    L("About")
+                    eyebrow("About")
                 }
             }
             .scrollContentBackground(.hidden)
             .background(Theme.Colors.bg)
-            .navigationTitle(Text("Settings", tableName: "Library"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button { dismiss() } label: { L("Done") }
-                        .accessibilityIdentifier("settingsDone")
-                }
-            }
         }
+        .background(Theme.Colors.bg)
+        .presentationDetents([.large])
+        .modifier(FormSizing())
         .accessibilityIdentifier("settingsSheet")
+    }
+
+    private func eyebrow(_ key: LocalizedStringKey) -> some View {
+        L(key)
+            .font(Theme.Font.eyebrow)
+            .textCase(.uppercase)
+            .tracking(0.8)
+            .foregroundStyle(Theme.Colors.textTertiary)
     }
 
     private var versionString: String {

@@ -59,6 +59,7 @@ extension EditorController {
             newRefs = [topRef, blank, bottomRef]
         }
 
+        freshSpaceIDs.insert(blank.id)
         ink.flush()                                          // ink on disk before meta points at it
         replacePages(idx..<(idx + 1), with: newRefs)
         if meta.lastPageID == ref.id, !newRefs.contains(where: { $0.id == ref.id }) {

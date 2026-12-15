@@ -1,4 +1,5 @@
 import SwiftUI
+import Foundation
 
 @main
 @MainActor
@@ -13,6 +14,7 @@ struct FlowPenApp: App {
         WindowGroup {
             RootView()
                 .tint(Theme.Colors.accent)
+                .preferredColorScheme(ProcessInfo.processInfo.arguments.contains("-dark") ? .dark : nil)
         }
     }
 }

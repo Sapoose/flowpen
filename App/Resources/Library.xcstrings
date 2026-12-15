@@ -570,6 +570,16 @@
           }
         }
       }
+    },
+    "Sidebar": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kenar çubuğu"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

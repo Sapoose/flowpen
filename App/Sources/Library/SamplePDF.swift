@@ -56,7 +56,7 @@ enum SamplePDF {
             .font: UIFont.systemFont(ofSize: 18), .foregroundColor: UIColor.darkGray])
         sub.draw(at: CGPoint(x: margin, y: 322))
         let line = UIBezierPath(rect: CGRect(x: margin, y: 360, width: 80, height: 4))
-        UIColor(red: 0.23, green: 0.31, blue: 0.85, alpha: 1).setFill()
+        UIColor(red: 0.106, green: 0.098, blue: 0.082, alpha: 1).setFill()
         line.fill()
         let meta = NSAttributedString(string: "Department of Mathematics  -  Autumn semester\nProf. A. Lindqvist", attributes: [
             .font: UIFont.systemFont(ofSize: 12), .foregroundColor: UIColor.gray])
@@ -147,7 +147,7 @@ enum SamplePDF {
             if first { curve.move(to: pt(x, y)); first = false } else { curve.addLine(to: pt(x, y)) }
             x += 0.05
         }
-        UIColor(red: 0.23, green: 0.31, blue: 0.85, alpha: 1).setStroke()
+        UIColor(red: 0.106, green: 0.098, blue: 0.082, alpha: 1).setStroke()
         curve.lineWidth = 2.4
         curve.lineJoinStyle = .round
         curve.stroke()

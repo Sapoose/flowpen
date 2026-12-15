@@ -8,7 +8,6 @@ struct AIOverlay: View {
     @ObservedObject var controller: AIController
 
     @StateObject private var dictation = AIDictation()
-    @State private var askExpanded = false
     @State private var askText = ""
     @FocusState private var askFocused: Bool
 
@@ -40,7 +39,6 @@ struct AIOverlay: View {
 
                 if controller.chipsVisible {
                     chipPanel(in: geo.size)
-                        .transition(.opacity)
                 }
 
                 if controller.answerVisible {
@@ -62,7 +60,6 @@ struct AIOverlay: View {
         }
         .onChange(of: controller.chipsVisible) { visible in
             if !visible {
-                askExpanded = false
                 askText = ""
                 dictation.stop()
             }
@@ -76,21 +73,18 @@ struct AIOverlay: View {
 
     // MARK: Chips
 
-    private static let panelWidth: CGFloat = 320
+    /// Landscape: card beside the selection.
+    private static let panelWidth: CGFloat = 360
+    private static let estimatedPanelHeight: CGFloat = 250
+
+    private func isPortrait(_ size: CGSize) -> Bool { size.height > size.width }
 
     private func chipOrigin(in size: CGSize, height: CGFloat) -> CGPoint {
         let w = Self.panelWidth
         let topLimit = Theme.Size.topBarHeight + 64
-        guard let sel = controller.selection, let provider = controller.provider else {
-            return CGPoint(x: (size.width - w) / 2, y: topLimit)
-        }
-        if sel.isFullPage {
-            // Anchored under the toolbar, centered.
-            return CGPoint(x: (size.width - w) / 2, y: topLimit)
-        }
-        guard let r = provider.rectOnScreen(pageID: sel.pageID, region: sel.region) else {
-            return CGPoint(x: (size.width - w) / 2, y: topLimit)
-        }
+        let centered = CGPoint(x: (size.width - w) / 2, y: topLimit)
+        guard let sel = controller.selection, let provider = controller.provider, !sel.isFullPage,
+              let r = provider.rectOnScreen(pageID: sel.pageID, region: sel.region) else { return centered }
         let gap: CGFloat = 12, margin: CGFloat = 16
         var x: CGFloat
         var y = r.minY
@@ -110,22 +104,49 @@ struct AIOverlay: View {
 
     @ViewBuilder
     private func chipPanel(in size: CGSize) -> some View {
-        let estimatedHeight: CGFloat = askExpanded ? 56 : 160
-        let origin = chipOrigin(in: size, height: estimatedHeight)
-        Group {
-            if askExpanded {
-                askField
-            } else {
+        if isPortrait(size) {
+            // Portrait: docked bottom tray so the page above stays visible.
+            chipCard
+                .frame(width: max(200, size.width - 32))
+                .frame(width: size.width, height: size.height - 16, alignment: .bottom)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else {
+            let origin = chipOrigin(in: size, height: Self.estimatedPanelHeight)
+            chipCard
+                .frame(width: Self.panelWidth)
+                .offset(x: origin.x, y: origin.y)
+                .transition(.opacity)
+        }
+    }
+
+    private var modelName: String {
+        AIModelName.display(controller.defaultTier) ?? AIL.t("Auto")
+    }
+
+    private var chipCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text("AI").aiStamp()
+                Text(AIL.t("What should I do with this selection?"))
+                    .font(Theme.Font.footnote)
+                    .foregroundStyle(Theme.Colors.textSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Text(modelName)
+                    .font(Theme.Font.eyebrow)
+                    .textCase(.uppercase)
+                    .tracking(0.8)
+                    .foregroundStyle(Theme.Colors.textTertiary)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 40)
+            AIHairline()
+            VStack(alignment: .leading, spacing: 12) {
                 AIFlowLayout(spacing: 8) {
-                    ForEach(Array(AIQuickAction.allCases.enumerated()), id: \.element) { i, action in
+                    ForEach(Array(AIQuickAction.allCases.filter { $0 != .custom }.enumerated()), id: \.element) { i, action in
                         AIStaggeredChip(index: i, generation: controller.chipsGeneration) {
                             Button {
-                                if action == .custom {
-                                    withAnimation(Theme.Motion.snappy) { askExpanded = true }
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { askFocused = true }
-                                } else {
-                                    controller.run(action)
-                                }
+                                controller.run(action)
                             } label: {
                                 AIChipLabel(title: action.label, symbol: action.symbol, prominent: i == 0)
                             }
@@ -134,11 +155,13 @@ struct AIOverlay: View {
                         }
                     }
                 }
-                .frame(width: Self.panelWidth, alignment: .leading)
+                askField
             }
+            .padding(14)
         }
+        .floatingChrome(radius: Theme.Radius.card)
+        .elevation(.high)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .offset(x: origin.x, y: origin.y)
     }
 
     private var askField: some View {
@@ -149,27 +172,19 @@ struct AIOverlay: View {
                 .focused($askFocused)
                 .submitLabel(.send)
                 .onSubmit(sendAsk)
-                .padding(.leading, 16)
+                .padding(.leading, 14)
                 .accessibilityIdentifier("aiAskField")
             AIMicButton(dictation: dictation, identifier: "aiAskMic") { askText = $0 }
-            Button(action: sendAsk) {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 26))
-                    .foregroundStyle(AIStyle.accent)
-                    .opacity(askText.trimmingCharacters(in: .whitespaces).isEmpty ? 0.3 : 1)
-            }
-            .buttonStyle(.plain)
-            .disabled(askText.trimmingCharacters(in: .whitespaces).isEmpty)
-            .padding(.trailing, 7)
-            .accessibilityLabel(AIL.t("Send"))
-            .accessibilityIdentifier("aiAskSend")
+            AISendButton(enabled: !askText.trimmingCharacters(in: .whitespaces).isEmpty,
+                         identifier: "aiAskSend", action: sendAsk)
+                .padding(.trailing, 6)
         }
-        .frame(width: 300, height: 42)
+        .frame(maxWidth: .infinity)
+        .frame(height: 46)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous)
-            .fill(Theme.Colors.surfaceRaised))
+            .fill(Theme.Colors.bg))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous)
             .strokeBorder(Theme.Colors.rule, lineWidth: AIStyle.hairline))
-        .elevation(.mid)
     }
 
     private func sendAsk() {
@@ -178,7 +193,6 @@ struct AIOverlay: View {
         dictation.stop()
         controller.run(.custom, question: q)
         askText = ""
-        askExpanded = false
     }
 }
 
@@ -210,6 +224,8 @@ private struct AIStaggeredChip<Content: View>: View {
 /// Solid AI-line dashed outline that follows the selection while the page scrolls,
 /// breathing gently while the answer is being prepared.
 struct AISelectionOutline: View {
+    /// Light-mode Cobalt (Theme.Colors.ai light value): the PDF page is paper-white in both modes.
+    static let cobalt = Color(hex: 0x2F3FD0)
     @ObservedObject var controller: AIController
     let selection: AISelection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -220,15 +236,29 @@ struct AISelectionOutline: View {
                 let t = ctx.date.timeIntervalSinceReferenceDate
                 let thinking = controller.phase == .thinking
                 let breathe = thinking && !reduceMotion ? 0.55 + 0.45 * (0.5 + 0.5 * sin(t * 2 * .pi / 1.6)) : 1
-                let rect = r.insetBy(dx: -6, dy: -6)
+                let rect = r.insetBy(dx: -10, dy: -10)
+                // The page is paper in both modes, so the outline stays light-mode cobalt.
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(AIStyle.accentSoft)
+                    .fill(Self.cobalt.opacity(0.045))
                     .overlay(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(AIStyle.line,
+                            .stroke(Self.cobalt,
                                     style: StrokeStyle(lineWidth: Theme.Line.aiOutline, dash: Theme.Line.aiDash,
                                                        dashPhase: reduceMotion ? 0 : CGFloat(-t * 5)))
                     )
+                    .overlay(alignment: .topLeading) {
+                        HStack(spacing: 3) {
+                            Image("FlowNib")
+                                .renderingMode(.template)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 11, height: 11)
+                            Text(AIL.t("Selection"))
+                        }
+                        .aiStamp()
+                        .fixedSize()
+                        .offset(x: 8, y: -9)
+                    }
                     .frame(width: rect.width, height: rect.height)
                     .opacity(breathe)
                     .offset(x: rect.minX, y: rect.minY)

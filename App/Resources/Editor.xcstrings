@@ -370,6 +370,16 @@
           }
         }
       }
+    },
+    "SOLUTION SPACE": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ÇÖZÜM ALANI"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -15,7 +15,7 @@
   --series-3: #2E7D4F;
   --series-4: #B7761C;
   --code-bg: #EDE8DC;
-  --pad-x: 16px;
+  --pad-x: 24px;                  /* sheet / panel; card uses 18px (body.compact) */
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -52,7 +52,7 @@ body {
   overflow-wrap: break-word;
   -webkit-font-smoothing: antialiased;
 }
-body.compact { font-size: 16px; }
+body.compact { font-size: 16px; --pad-x: 18px; }
 #root { padding: 4px var(--pad-x) 20px; }
 
 /* Blocks */
@@ -169,20 +169,20 @@ th { font-weight: 600; color: var(--text-secondary); }
 
 /* Thread structure */
 .turn { margin-bottom: 8px; }
+/* User turns: an eyebrow label under a 1pt rule (not a pill). */
 .question {
-  display: inline-block;
-  max-width: 92%;
-  margin: 10px 0 12px;
-  padding: 7px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--stroke);
-  background: var(--surface-sunken);
-  color: var(--text-primary);
-  font-size: 15px;
-  line-height: 1.4;
+  display: block;
+  margin: 20px 0 10px;
+  padding: 12px 0 0;
+  border-top: 1px solid var(--stroke);
+  font: 500 11px/1.45 ui-monospace, "SF Mono", Menlo, monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
   white-space: pre-wrap;
 }
-.divider { height: 1px; background: var(--stroke); margin: 16px 0 6px; }
+#history > .question:first-child { border-top: none; padding-top: 0; margin-top: 4px; }
+.divider { display: none; }
 #live.dim { opacity: 0.6; transition: opacity 0.2s ease-out; }
 
 /* Streaming caret: 8x8 solid AI-accent dot, breathing. */

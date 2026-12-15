@@ -91,6 +91,16 @@
         }
       }
     },
+    "Auto": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otomatik"
+          }
+        }
+      }
+    },
     "Auto (recommended)": {
       "localizations": {
         "tr": {
@@ -241,16 +251,6 @@
         }
       }
     },
-    "History": {
-      "localizations": {
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Geçmiş"
-          }
-        }
-      }
-    },
     "I can't help with this one. Try circling a different part of the page, or ask in another way.": {
       "localizations": {
         "tr": {
@@ -331,6 +331,16 @@
         }
       }
     },
+    "P. %lld · %@": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S. %lld · %@"
+          }
+        }
+      }
+    },
     "Panel": {
       "localizations": {
         "tr": {
@@ -407,6 +417,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Kapsam"
+          }
+        }
+      }
+    },
+    "Selection": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seçim"
           }
         }
       }
@@ -597,6 +617,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Kullanılamıyor"
+          }
+        }
+      }
+    },
+    "What should I do with this selection?": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seçili bölge için ne yapayım?"
           }
         }
       }

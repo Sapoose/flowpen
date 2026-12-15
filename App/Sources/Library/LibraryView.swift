@@ -97,7 +97,6 @@ struct LibraryView: View {
         }
         .sheet(isPresented: $showSettings) {
             SettingsView()
-                .presentationDetents([.medium, .large])
         }
         .sheet(item: $styling) { nb in
             ColorIconSheet(notebook: nb) { updated in
@@ -249,27 +248,7 @@ struct LibraryView: View {
             .padding(.bottom, Theme.Space.xxxl)
         }
         .background(Theme.Colors.bg.ignoresSafeArea())
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Theme.Colors.bg, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button {} label: { LLabel("Recently opened", "checkmark") }
-                } label: {
-                    Image(systemName: "arrow.up.arrow.down")
-                }
-                .accessibilityIdentifier("sortButton")
-                .accessibilityLabel(Text("Sort", tableName: "Library"))
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { showSettings = true } label: {
-                    Image(systemName: "gearshape")
-                }
-                .accessibilityIdentifier("settingsButton")
-                .accessibilityLabel(Text("Settings", tableName: "Library"))
-            }
-        }
+        .toolbar(.hidden, for: .navigationBar)
         .dropDestination(for: URL.self) { urls, _ in
             let pdfs = urls.filter { $0.pathExtension.lowercased() == "pdf" }
             guard !pdfs.isEmpty else { return false }
@@ -294,8 +273,49 @@ struct LibraryView: View {
         return "FLOWPEN · " + f.string(from: Date()).uppercased(with: Locale.current)
     }
 
+    private func navIcon(_ name: String, id: String, label: LocalizedStringKey,
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: name)
+                .font(.system(size: 20, weight: .regular))
+                .foregroundStyle(Theme.Colors.textPrimary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+        .accessibilityLabel(Text(label, tableName: "Library"))
+    }
+
+    private var navRow: some View {
+        HStack(spacing: 0) {
+            navIcon("sidebar.left", id: "sidebarToggle", label: "Sidebar") {
+                withAnimation(Theme.Motion.smooth) {
+                    columnVisibility = (columnVisibility == .detailOnly) ? .all : .detailOnly
+                }
+            }
+            .padding(.leading, -12)
+            Spacer()
+            Menu {
+                Button {} label: { LLabel("Recently opened", "checkmark") }
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.system(size: 20, weight: .regular))
+                    .foregroundStyle(Theme.Colors.textPrimary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("sortButton")
+            .accessibilityLabel(Text("Sort", tableName: "Library"))
+            navIcon("gearshape", id: "settingsButton", label: "Settings") { showSettings = true }
+                .padding(.trailing, -12)
+        }
+        .frame(height: 44)
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
+            navRow
             Text(eyebrowText)
                 .font(Theme.Font.eyebrow)
                 .tracking(0.8)

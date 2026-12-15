@@ -50,6 +50,9 @@ struct EditorView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 .padding(20)
+                .opacity(ai.chipsVisible ? 0 : 1)
+                .allowsHitTesting(!ai.chipsVisible)
+                .animation(Theme.Motion.fade, value: ai.chipsVisible)
 
                 if let request = editor.spaceMenu {
                     SpaceMenuView(request: request, rootSize: geo.size,
@@ -133,8 +136,8 @@ struct EditorView: View {
                 showThumbnails = true
             }
 
-            BarIconButton(symbol: "sparkles.rectangle.stack", id: "aiHistoryButton",
-                          label: Text("AI history", tableName: "Editor")) {
+            BarIconButton(symbol: "bubble.left.and.text.bubble.right", id: "aiHistoryButton",
+                          label: Text("AI history", tableName: "Editor"), tint: Theme.Colors.aiLine) {
                 ai.historyPresented = true
             }
 
@@ -222,6 +225,7 @@ struct BarIconButton: View {
     let symbol: String
     let id: String
     let label: Text
+    var tint: Color = Theme.Colors.textSecondary
     let action: () -> Void
 
     var body: some View {
@@ -231,16 +235,17 @@ struct BarIconButton: View {
                 .frame(width: Theme.Size.hitTarget, height: Theme.Size.hitTarget)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(BarIconStyle())
+        .buttonStyle(BarIconStyle(tint: tint))
         .accessibilityIdentifier(id)
         .accessibilityLabel(label)
     }
 }
 
 private struct BarIconStyle: ButtonStyle {
+    var tint: Color = Theme.Colors.textSecondary
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(Theme.Colors.textSecondary)
+            .foregroundStyle(tint)
             .background(
                 Circle()
                     .fill(configuration.isPressed ? Theme.Colors.accentSoft : Color.clear)

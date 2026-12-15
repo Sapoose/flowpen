@@ -57,6 +57,28 @@ struct AIThumbnail: View {
     }
 }
 
+/// 34×34 Cobalt send button (arrow.up), dimmed when disabled.
+struct AISendButton: View {
+    var enabled: Bool
+    var identifier: String
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.up")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(Theme.Colors.onAi)
+                .frame(width: 34, height: 34)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.Colors.ai))
+                .opacity(enabled ? 1 : 0.3)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(AIL.t("Send"))
+        .accessibilityIdentifier(identifier)
+    }
+}
+
 /// Wrapping row layout used for chips.
 struct AIFlowLayout: Layout {
     var spacing: CGFloat = 8
