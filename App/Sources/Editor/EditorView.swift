@@ -73,7 +73,7 @@ struct EditorView: View {
         }
         .background(Theme.Colors.canvas.ignoresSafeArea())
         .onChange(of: settings.toolbarDockRaw) { editor.applyTopInset() }
-        .onDisappear { editor.saveAll() }
+        .onDisappear { editor.saveAll(); ai.teardown() }
         .sheet(isPresented: $showThumbnails) {
             ThumbnailsSheet(editor: editor) { index in
                 DispatchQueue.main.async { editor.goToPage(index) }

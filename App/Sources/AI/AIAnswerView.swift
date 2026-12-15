@@ -236,15 +236,8 @@ struct AIAnswerContent: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            if let t = controller.thread, let img = controller.cropImage(for: t) {
-                Image(uiImage: img)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 32, height: 32)
-                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .strokeBorder(Theme.Colors.rule, lineWidth: AIStyle.hairline))
-                    .accessibilityHidden(true)
+            if let t = controller.thread {
+                AIThumbnail(controller: controller, thread: t, side: 32, radius: 4)
             }
             Text(controller.title)
                 .font(Theme.Font.serifHeadline)

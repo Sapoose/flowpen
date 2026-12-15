@@ -12,18 +12,23 @@ enum AIRequestBuilder {
     static let maxSide: CGFloat = 1568
     static let cropTargetSide: CGFloat = 1400
     static let maxRenderScale: CGFloat = 4
+    /// The editor caps renders around 12 MP; stay under it.
+    static let maxRenderPixels: CGFloat = 11_500_000
     static let jpegQuality: CGFloat = 0.75
     static let pageTextLimit = 3000
 
-    /// Renders on the main actor (the provider is main-actor bound), then crops, outlines and
-    /// encodes off the main thread.
+    /// Renders on the main actor (the provider is main-actor bound) at exactly the scales needed,
+    /// then crops, outlines and JPEG-encodes off the main thread. `provider` is borrowed only for the
+    /// synchronous render calls, so a closed notebook is not kept alive by a pending request.
     @MainActor
-    static func makeImages(provider: AIPageProvider, pageID: UUID, region: CGRect, isFullPage: Bool) async -> AIImages? {
-        guard let size = provider.pageSize(of: pageID), size.width > 0, size.height > 0 else { return nil }
+    static func makeImages(provider: AIPageProvider?, pageID: UUID, region: CGRect, isFullPage: Bool) async -> AIImages? {
+        guard let provider, let size = provider.pageSize(of: pageID), size.width > 0, size.height > 0 else { return nil }
         let longest = max(size.width, size.height)
-        let pageScale = min(maxSide / longest, maxRenderScale)
+        let pixelCap = (maxRenderPixels / max(1, size.width * size.height)).squareRoot()
+        // Full page: longest side ≤ 1568 px.
+        let pageScale = min(maxSide / longest, maxRenderScale, pixelCap)
 
-        guard let pageImage = provider.renderPage(pageID, scale: pageScale)?.cgImage else { return nil }
+        guard let pageImage = cgImage(provider.renderPage(pageID, scale: pageScale)) else { return nil }
 
         if isFullPage {
             return await Task.detached(priority: .userInitiated) {
@@ -38,9 +43,10 @@ enum AIRequestBuilder {
             .intersection(CGRect(origin: .zero, size: size))
         guard !cropRect.isNull, cropRect.width >= 1, cropRect.height >= 1 else { return nil }
 
-        let cropScale = min(maxRenderScale, max(pageScale, cropTargetSide / max(cropRect.width, cropRect.height)))
+        // Crop: scale chosen from the region so its longest side ≈ 1400 px (never above the pixel cap).
+        let cropScale = min(maxRenderScale, pixelCap, max(pageScale, cropTargetSide / max(cropRect.width, cropRect.height)))
         let cropSource: CGImage
-        if cropScale > pageScale * 1.05, let hi = provider.renderPage(pageID, scale: cropScale)?.cgImage {
+        if cropScale > pageScale * 1.05, let hi = cgImage(provider.renderPage(pageID, scale: cropScale)) {
             cropSource = hi
         } else {
             cropSource = pageImage
@@ -60,6 +66,18 @@ enum AIRequestBuilder {
     }
 
     // MARK: Image helpers (thread-safe)
+
+    /// CGImage for a rendered page; redraws only if the image isn't CGImage-backed.
+    static func cgImage(_ image: UIImage?) -> CGImage? {
+        guard let image else { return nil }
+        if let cg = image.cgImage { return cg }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: image.size, format: format).image { _ in
+            image.draw(at: .zero)
+        }.cgImage
+    }
 
     static func jpeg(_ image: CGImage) -> Data? {
         UIImage(cgImage: image).jpegData(compressionQuality: jpegQuality)

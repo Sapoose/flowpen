@@ -9,6 +9,7 @@ import Speech
 final class AISpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published private(set) var isSpeaking = false
     private let synth = AVSpeechSynthesizer()
+    private var current: AVSpeechUtterance?
 
     override init() {
         super.init()
@@ -24,21 +25,38 @@ final class AISpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         let u = AVSpeechUtterance(string: text)
         u.voice = AVSpeechSynthesisVoice(language: language == "tr" ? "tr-TR" : "en-US")
         u.rate = AVSpeechUtteranceDefaultSpeechRate
+        current = u
         synth.speak(u)
         isSpeaking = true
     }
 
     func stop() {
+        let wasActive = isSpeaking || synth.isSpeaking
+        current = nil
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
         isSpeaking = false
+        if wasActive { deactivateSession() }
+    }
+
+    private func finished(_ u: AVSpeechUtterance) {
+        // Ignore late callbacks for an utterance we already replaced or stopped.
+        guard isSpeaking, u === current else { return }
+        current = nil
+        isSpeaking = false
+        deactivateSession()
+    }
+
+    /// Lets other audio (music, podcasts) resume after we're done.
+    private func deactivateSession() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.isSpeaking = false }
+        Task { @MainActor in self.finished(utterance) }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.isSpeaking = false }
+        Task { @MainActor in self.finished(utterance) }
     }
 
     /// Strips Markdown, graph blocks and LaTeX markup to something a voice can read.

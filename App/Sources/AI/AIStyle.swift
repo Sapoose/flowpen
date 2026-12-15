@@ -32,6 +32,31 @@ extension View {
     }
 }
 
+/// Crop thumbnail loaded asynchronously through the controller's thumbnail cache.
+struct AIThumbnail: View {
+    @ObservedObject var controller: AIController
+    let thread: AIThread
+    let side: CGFloat
+    let radius: CGFloat
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image = image ?? controller.cropImage(for: thread) {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Theme.Colors.surfaceSunken
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .strokeBorder(Theme.Colors.rule, lineWidth: AIStyle.hairline))
+        .task(id: thread.id) { image = await controller.thumbnail(for: thread) }
+        .accessibilityHidden(true)
+    }
+}
+
 /// Wrapping row layout used for chips.
 struct AIFlowLayout: Layout {
     var spacing: CGFloat = 8

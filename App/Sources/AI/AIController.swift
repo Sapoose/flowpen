@@ -130,6 +130,7 @@ final class AIController: ObservableObject, AISelectionHandling {
     func open(threadID: UUID) {
         guard let t = threads.first(where: { $0.id == threadID }) else { return }
         cancelStream()
+        images = images.filter { $0.key == threadID }
         chipsVisible = false
         thread = t
         selection = AISelection(pageID: t.pageID, region: t.region.cgRect, isFullPage: t.isFullPage)
@@ -183,13 +184,14 @@ final class AIController: ObservableObject, AISelectionHandling {
         pendingMode = action.rawValue
         pendingTier = tier ?? defaultTier
 
-        streamTask = Task { [weak self] in
-            guard let self else { return }
-            guard let imgs = await AIRequestBuilder.makeImages(provider: provider, pageID: sel.pageID,
-                                                               region: sel.region, isFullPage: sel.isFullPage) else {
-                self.fail(.server); return
-            }
-            if Task.isCancelled { return }
+        // Keep only the open thread's images in memory.
+        images = images.filter { $0.key == threadID }
+        streamTask = Task { [weak self, weak provider] in
+            // `provider` is only borrowed for the duration of the render call.
+            let imgs = await AIRequestBuilder.makeImages(provider: provider, pageID: sel.pageID,
+                                                         region: sel.region, isFullPage: sel.isFullPage)
+            guard !Task.isCancelled, let self else { return }
+            guard let imgs else { self.fail(.server); return }
             self.images[threadID] = imgs
             self.storeImages(imgs, for: threadID)
             await self.stream()
@@ -329,21 +331,32 @@ final class AIController: ObservableObject, AISelectionHandling {
         return false
     }
 
+    /// Cached crop thumbnail (no decoding here). Use `thumbnail(for:)` to load it.
     func cropImage(for t: AIThread) -> UIImage? {
-        if let cached = thumbCache.object(forKey: t.id.uuidString as NSString) { return cached }
-        var img: UIImage?
-        if let data = images[t.id]?.crop { img = UIImage(data: data) }
-        if img == nil, let name = t.cropFile, let folder = aiFolder {
-            img = UIImage(contentsOfFile: folder.appendingPathComponent(name).path)
-        }
-        guard let full = img else { return nil }
-        let thumb = full.preparingThumbnail(of: CGSize(width: 168, height: 168 * full.size.height / max(1, full.size.width))) ?? full
-        thumbCache.setObject(thumb, forKey: t.id.uuidString as NSString)
+        thumbCache.object(forKey: t.id.uuidString as NSString)
+    }
+
+    /// Loads, decodes and downsizes the crop thumbnail off the main thread; only the thumbnail is cached.
+    func thumbnail(for t: AIThread) async -> UIImage? {
+        let key = t.id.uuidString as NSString
+        if let cached = thumbCache.object(forKey: key) { return cached }
+        let data = images[t.id]?.crop
+        let url = t.cropFile.flatMap { name in aiFolder?.appendingPathComponent(name) }
+        let thumb: UIImage? = await Task.detached(priority: .utility) {
+            guard let bytes = data ?? url.flatMap({ try? Data(contentsOf: $0) }),
+                  let full = UIImage(data: bytes) else { return nil }
+            let side: CGFloat = 168
+            let k = side / max(1, max(full.size.width, full.size.height))
+            let size = CGSize(width: max(1, full.size.width * k), height: max(1, full.size.height * k))
+            return await full.byPreparingThumbnail(ofSize: size) ?? full
+        }.value
+        if let thumb { thumbCache.setObject(thumb, forKey: key) }
         return thumb
     }
 
     // MARK: Streaming
 
+    private var streamGeneration = 0
     private var firstTexts: [UUID: String] = [:]
     private var followupPrompts: [UUID: String] = [:]
 
@@ -357,16 +370,38 @@ final class AIController: ObservableObject, AISelectionHandling {
         streamTask = nil
         flushTask?.cancel()
         flushTask = nil
+        streamGeneration += 1
+        isBusy = false
+    }
+
+    /// Cancels everything and drops the provider. Called by the editor on disappear.
+    func teardown() {
+        cancelStream()
+        speaker.stop()
+        chipsVisible = false
+        answerVisible = false
+        historyPresented = false
+        selection = nil
+        phase = .idle
+        liveText = ""
+        buffer = ""
+        images = [:]
+        thumbCache.removeAllObjects()
+        provider = nil
     }
 
     private func stream() async {
-        guard let t = thread else { return }
+        guard let t = thread, !Task.isCancelled else { return }
         if isOffline {
             fail(.offline); return
         }
         guard let imgs = images[t.id] ?? loadImages(for: t) else { fail(.server); return }
+        guard !Task.isCancelled else { return }
+        streamGeneration += 1
+        let generation = streamGeneration
         isBusy = true
-        defer { isBusy = false }
+        // A cancelled older stream must not clear the busy flag of a newer one.
+        defer { if generation == streamGeneration { isBusy = false } }
 
         var sendThread = t
         for i in sendThread.messages.indices {
@@ -462,7 +497,6 @@ final class AIController: ObservableObject, AISelectionHandling {
         flushTask = nil
         liveText = buffer
         phase = .failed(f)
-        isBusy = false
         if f == .offline { offlineNudge += 1 }
         warn()
     }

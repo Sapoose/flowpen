@@ -31,7 +31,7 @@ struct AIHistoryView: View {
                                 // Let the sheet start dismissing before scrolling the editor.
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { controller.reveal(t) }
                             } label: {
-                                AIHistoryRow(thread: t, thumbnail: controller.cropImage(for: t),
+                                AIHistoryRow(controller: controller, thread: t,
                                              page: controller.provider?.pageNumber(of: t.pageID))
                             }
                             .buttonStyle(.plain)
@@ -92,8 +92,8 @@ struct AIHistoryView: View {
 }
 
 private struct AIHistoryRow: View {
+    let controller: AIController
     let thread: AIThread
-    let thumbnail: UIImage?
     let page: Int?
 
     private var title: String {
@@ -112,17 +112,7 @@ private struct AIHistoryRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Group {
-                if let thumbnail {
-                    Image(uiImage: thumbnail).resizable().scaledToFill()
-                } else {
-                    Theme.Colors.surfaceSunken
-                }
-            }
-            .frame(width: 56, height: 56)
-            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .strokeBorder(Theme.Colors.rule, lineWidth: AIStyle.hairline))
+            AIThumbnail(controller: controller, thread: thread, side: 56, radius: 4)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)

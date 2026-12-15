@@ -154,6 +154,7 @@ final class AIClient {
                     continuation.yield(.meta(model: model, downgraded: downgraded, remaining: remaining))
 
                     var stopReason: String?
+                    var sawStop = false
                     for try await line in bytes.lines {
                         try Task.checkCancellation()
                         guard line.hasPrefix("data:") else { continue }
@@ -173,9 +174,10 @@ final class AIClient {
                         case "message_delta":
                             if let delta = obj["delta"] as? [String: Any], let r = delta["stop_reason"] as? String {
                                 stopReason = r
+                                sawStop = true
                             }
                         case "message_stop":
-                            break
+                            sawStop = true
                         case "error":
                             let err = obj["error"] as? [String: Any]
                             throw AIError.server((err?["type"] as? String) ?? "stream error")
@@ -183,6 +185,10 @@ final class AIClient {
                             break
                         }
                     }
+                    try Task.checkCancellation()
+                    // A byte stream that ends without message_stop / stop_reason was cut off:
+                    // report it as a failure so the UI offers Retry and the partial text isn't saved.
+                    guard sawStop else { throw AIError.server("stream ended early") }
                     continuation.yield(.stop(reason: stopReason))
                     continuation.finish()
                 } catch {
