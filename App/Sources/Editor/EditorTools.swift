@@ -87,6 +87,29 @@ final class EditorToolState: ObservableObject {
         }
     }
 
+    /// PerfectFreehand sizes for the 3 pen / highlighter widths (nominal diameter in page points).
+    static let inkPenWidths: [Double] = [1.6, 2.6, 4.4]
+    static let inkHighlighterWidths: [Double] = [12, 18, 26]
+
+    /// Mode for the native ink engine.
+    var inkMode: InkPageView.Mode {
+        switch tool {
+        case .pen:
+            return .ink(tool: .pen, color: InkColor(penColor),
+                        width: Self.inkPenWidths[min(penWidthIndex, Self.inkPenWidths.count - 1)])
+        case .highlighter:
+            return .ink(tool: .highlighter,
+                        color: InkColor(highlighterColor.withAlphaComponent(Theme.Ink.highlighterAlpha)),
+                        width: Self.inkHighlighterWidths[min(highlighterWidthIndex, Self.inkHighlighterWidths.count - 1)])
+        case .eraser:
+            return eraserMode == .partial ? .erasePartial : .eraseStroke
+        case .lasso:
+            return .lasso
+        case .hand, .aiLasso:
+            return .none
+        }
+    }
+
     var pkTool: PKTool {
         switch tool {
         case .highlighter:

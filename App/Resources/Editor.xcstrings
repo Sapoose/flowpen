@@ -71,6 +71,16 @@
         }
       }
     },
+    "Classic pen (PencilKit)": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klasik kalem (PencilKit)"
+          }
+        }
+      }
+    },
     "Clear": {
       "localizations": {
         "tr": {

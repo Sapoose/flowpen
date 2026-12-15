@@ -15,6 +15,9 @@ final class AppSettings: ObservableObject {
     /// After a Pencil double-tap switches to the eraser, return to the previous tool when the Pencil lifts.
     @AppStorage("autoReturnToPen") var autoReturnToPen = true { willSet { objectWillChange.send() } }
     @AppStorage("speakAnswers") var speakAnswers = false { willSet { objectWillChange.send() } }
+    /// Safety net: draw with the classic PencilKit canvas instead of FlowPen's ink engine.
+    /// Ink is still stored in the canonical `.ink` format (converted on load / save).
+    @AppStorage("useClassicInk") var useClassicInk = false { willSet { objectWillChange.send() } }
 
     var modelTier: ModelTier {
         get { ModelTier(rawValue: modelTierRaw) ?? .auto }

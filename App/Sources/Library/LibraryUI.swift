@@ -184,7 +184,7 @@ struct PageCover: View {
                         }
                     }
                     Text(notebook.title)
-                        .font(.system(size: geo.size.width * 0.095, weight: .semibold, design: .serif))
+                        .font(Theme.Font.brand(geo.size.width * 0.095))
                         .foregroundStyle(Color(hex: 0x1B1915))
                         .lineLimit(3)
                         .multilineTextAlignment(.leading)

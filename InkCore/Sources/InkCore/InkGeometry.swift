@@ -6,7 +6,7 @@ import Foundation
 // MARK: - InkVec
 
 /// A 2D vector / point in page coordinates (PDF points at 1x zoom).
-public struct InkVec: Equatable, Hashable, Codable {
+public struct InkVec: Equatable, Hashable, Codable, Sendable {
     public var x: Double
     public var y: Double
 
@@ -54,7 +54,7 @@ public struct InkVec: Equatable, Hashable, Codable {
 
 /// One sampled input point. `pressure` is normalised 0...1 (0.5 = "unknown / mouse / finger");
 /// `time` is seconds since the stroke started (or any monotonic clock).
-public struct InkPoint: Equatable, Hashable, Codable {
+public struct InkPoint: Equatable, Hashable, Codable, Sendable {
     public var x: Double
     public var y: Double
     public var pressure: Double
@@ -81,7 +81,7 @@ public struct InkPoint: Equatable, Hashable, Codable {
 // MARK: - InkRect
 
 /// Axis-aligned rectangle. `InkRect.null` is the empty rect (union identity).
-public struct InkRect: Equatable, Hashable, Codable {
+public struct InkRect: Equatable, Hashable, Codable, Sendable {
     public var minX: Double
     public var minY: Double
     public var maxX: Double

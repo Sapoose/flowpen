@@ -3,137 +3,70 @@ import UIKit
 import PDFKit
 import PencilKit
 
-/// State of one whole-stroke eraser drag (strokes are previewed at 30% and removed on lift).
-struct StrokeEraseSession {
-    let pageID: UUID
-    let original: PKDrawing
-    var hits: Set<Int> = []
-    var last: CGPoint
-}
-
-// MARK: - Snapshot undo, smoothing, stroke eraser
+// MARK: - Native ink: commits, undo, classic toggle, stress seeding
 
 extension EditorController {
 
-    /// Sets a canvas drawing without triggering smoothing; marks the page dirty.
-    func setDrawingSilently(_ c: InkCanvasView, _ drawing: PKDrawing, markDirty: Bool = true) {
-        c.isProgrammaticChange = true
-        c.drawing = drawing
-        c.isProgrammaticChange = false
-        c.lastStrokeCount = drawing.strokes.count
-        guard markDirty, let id = c.pageID else { return }
+    /// A native page surface committed an edit: save (debounced) and register undo.
+    func inkCommitted(_ view: InkPageView, old: InkDrawing, new: InkDrawing) {
+        markInkChanged(view.pageID)
+        registerInkUndo(view, restore: old, redo: new)
+    }
+
+    private func markInkChanged(_ id: UUID) {
         dirty.insert(id)
         thumbnails.invalidate(id)
         scheduleSave()
     }
 
-    /// Registers an undo step that restores `old` (and whose redo restores `new`).
-    /// Snapshots are re-applied on the next run loop too, so the final state is ours even if
-    /// PencilKit's own action for the same step runs after it.
-    func registerSnapshotUndo(_ c: InkCanvasView, restore old: PKDrawing, redo new: PKDrawing) {
-        sharedUndo.registerUndo(withTarget: c) { [weak self] canvas in
+    /// Per-page drawing snapshots on the shared undo stack (target = the page surface, so its
+    /// actions are dropped together with it).
+    func registerInkUndo(_ view: InkPageView, restore old: InkDrawing, redo new: InkDrawing) {
+        sharedUndo.registerUndo(withTarget: view) { [weak self] v in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.registerSnapshotUndo(canvas, restore: new, redo: old)
-                self.setDrawingSilently(canvas, old)
-                DispatchQueue.main.async { [weak self, weak canvas] in
-                    guard let self, let canvas else { return }
-                    self.setDrawingSilently(canvas, old)
-                    self.updateUndoState()
-                }
+                self.registerInkUndo(v, restore: new, redo: old)
+                v.setDrawing(old, invalidate: old.bounds.cgRect.union(new.bounds.cgRect))
+                self.markInkChanged(v.pageID)
             }
         }
         updateUndoState()
     }
 
-    /// Invisible post-stroke smoothing of the stroke that was just added.
-    func smoothLastStroke(_ c: InkCanvasView) {
-        let drawing = c.drawing
-        guard let last = drawing.strokes.last, let smoothed = StrokeSmoother.smooth(last) else { return }
-        var strokes = drawing.strokes
-        let before = PKDrawing(strokes: Array(strokes.dropLast()))
-        strokes[strokes.count - 1] = smoothed
-        let after = PKDrawing(strokes: strokes)
-        setDrawingSilently(c, after, markDirty: false)
-        registerSnapshotUndo(c, restore: before, redo: after)
+    /// Called when `AppSettings.useClassicInk` changes (editor menu or Settings): everything is
+    /// saved (each surface writes its own format → `.ink`) and the document is rebuilt so every
+    /// visible page gets the other surface. No data is converted destructively.
+    func inkModeDidChange() {
+        let wantClassic = AppSettings.shared.useClassicInk
+        guard overlays.values.contains(where: { ($0.canvas != nil) != wantClassic }) else { return }
+        saveAllAndFlush()
+        rebuildDocument(preserveScroll: true)
     }
 
-    // MARK: Whole-stroke eraser with preview
-
-    /// `-uitest -erasePreviewHold`: keep the erase preview after lift so a test can screenshot it.
-    var holdsErasePreview: Bool {
-        TestMode.isUITest && ProcessInfo.processInfo.arguments.contains("-erasePreviewHold")
-    }
-
-    @objc func handleStrokeErase(_ g: UIGestureRecognizer) {
-        guard let o = g.view as? PageOverlayView else { return }
-        let p = g.location(in: o)                        // overlay = page coordinates
-        switch g.state {
-        case .began:
-            commitHeldErase()
-            guard o.isLoaded else { return }
-            eraseSession = StrokeEraseSession(pageID: o.pageID, original: o.canvas.drawing, last: p)
-            eraseHit(from: p, to: p, overlay: o)
-        case .changed:
-            guard let s = eraseSession, s.pageID == o.pageID else { return }
-            eraseHit(from: s.last, to: p, overlay: o)
-            eraseSession?.last = p
-        case .ended:
-            guard let s = eraseSession, s.pageID == o.pageID else { return }
-            eraseSession = nil
-            if holdsErasePreview, !s.hits.isEmpty {
-                heldEraseSession = s
-            } else {
-                finishErase(s, overlay: o)
+    /// `-uitest -seedHeavyInk`: ≥ 30 pages, 300 strokes each (written directly as `.ink`).
+    func seedHeavyInkForStressTest() {
+        while meta.pages.count < 30 {
+            meta.pages.append(PageRef(id: UUID(), kind: .blank(width: 612, height: 792)))
+        }
+        persistMeta()
+        let colors = Theme.Ink.pens.map { InkColor($0) }
+        for (pi, ref) in meta.pages.prefix(30).enumerated() {
+            var strokes: [InkStroke] = []
+            strokes.reserveCapacity(300)
+            for k in 0..<300 {
+                let y0 = 30 + Double(k % 60) * 12
+                let x0 = 30 + Double(k / 60) * 110
+                var pts: [InkPoint] = []
+                for i in 0..<40 {
+                    let t = Double(i) / 39
+                    pts.append(InkPoint(x: x0 + t * 100, y: y0 + sin(t * 9 + Double(pi + k)) * 4,
+                                        pressure: 0.35 + 0.3 * sin(t * 3), time: t * 0.4))
+                }
+                strokes.append(InkStroke(tool: .pen, color: colors[k % colors.count], width: 2.2, points: pts))
             }
-            strokeDidEnd()                                  // auto-return-to-pen after double-tap
-        default:
-            cancelEraseSession()
+            ink.write(InkDrawing(strokes: strokes), for: ref.id)
         }
-    }
-
-    /// Commits the strokes removed by a session as one undo step.
-    private func finishErase(_ s: StrokeEraseSession, overlay o: PageOverlayView) {
-        if !s.hits.isEmpty {
-            let final = Self.drawing(s.original, removing: s.hits)
-            setDrawingSilently(o.canvas, final)
-            registerSnapshotUndo(o.canvas, restore: s.original, redo: final)
-        }
-        o.endEraseSnapshot()
-    }
-
-    func commitHeldErase() {
-        guard let s = heldEraseSession else { return }
-        heldEraseSession = nil
-        if let o = overlays[s.pageID] { finishErase(s, overlay: o) }
-    }
-
-    func cancelEraseSession() {
-        guard let s = eraseSession else { return }
-        eraseSession = nil
-        overlays[s.pageID]?.endEraseSnapshot()     // canvas still holds the untouched drawing
-    }
-
-    private static func drawing(_ d: PKDrawing, removing hits: Set<Int>) -> PKDrawing {
-        PKDrawing(strokes: d.strokes.enumerated().filter { !hits.contains($0.offset) }.map(\.element))
-    }
-
-    /// Instant feedback per touch move: hit strokes vanish from the snapshot image of the page
-    /// and reappear above it at 30% opacity; they are removed for real on lift.
-    /// No PencilKit work happens during the drag.
-    private func eraseHit(from a: CGPoint, to b: CGPoint, overlay o: PageOverlayView) {
-        guard var s = eraseSession else { return }
-        if s.hits.isEmpty && o.eraseSnapshot.isHidden { o.beginEraseSnapshot(s.original) }
-        let tolerance = 6 / max(pdfView.scaleFactor, 0.1)        // ~6 pt on screen at any zoom
-        let new = InkGeometry.hitStrokes(in: s.original, from: a, to: b, tolerance: tolerance, excluding: s.hits)
-        guard !new.isEmpty else { return }
-        s.hits.formUnion(new)
-        eraseSession = s
-        var dirty = CGRect.null
-        for i in new where i < s.original.strokes.count { dirty = dirty.union(s.original.strokes[i].renderBounds) }
-        o.updateEraseSnapshot(kept: Self.drawing(s.original, removing: s.hits), dirty: dirty)
-        let hitStrokes = s.hits.sorted().compactMap { $0 < s.original.strokes.count ? s.original.strokes[$0] : nil }
-        o.showErasePreview(PKDrawing(strokes: hitStrokes))
+        ink.flush()
     }
 }
 
@@ -201,7 +134,7 @@ extension EditorController {
             newKind = .blank(width: w, height: bh + Double(h))   // blank paper: just grow
         }
 
-        let newDrawing = InkGeometry.shift(oldDrawing, below: y, by: h)
+        let newDrawing = oldDrawing.shiftStrokes(below: Double(y), by: Double(h))
         if let spaceID { freshSpaceIDs.insert(spaceID) }
         applyPageEdit(ref.id, kind: newKind, drawing: newDrawing,
                       undoKind: ref.kind, undoDrawing: oldDrawing,
@@ -216,7 +149,7 @@ extension EditorController {
               let rect = layout.spaceRects.first(where: { $0.space.id == id })?.rect else { return }
         saveAllInk()
         let drawing = currentDrawing(for: request.pageID)
-        if InkGeometry.strokes(in: drawing, within: rect.minY...rect.maxY) > 0 {
+        if drawing.strokeCount(withMidYIn: Double(rect.minY)...Double(rect.maxY)) > 0 {
             pendingSpaceRemoval = request
         } else {
             removeSpace(request)
@@ -237,8 +170,8 @@ extension EditorController {
         let newKind: PageRef.Kind = remaining.isEmpty
             ? .pdf(index: index, crop: crop)
             : .pdfSpaced(index: index, crop: crop, spaces: remaining)
-        let newDrawing = InkGeometry.shift(oldDrawing, below: rect.maxY, by: -rect.height,
-                                           removing: rect.minY...rect.maxY)
+        let newDrawing = oldDrawing.shiftStrokes(below: Double(rect.maxY), by: -Double(rect.height),
+                                                 removingBetween: Double(rect.minY)...Double(rect.maxY))
         applyPageEdit(ref.id, kind: newKind, drawing: newDrawing,
                       undoKind: ref.kind, undoDrawing: oldDrawing,
                       actionName: String(localized: "Remove space", table: "Editor"))
@@ -247,10 +180,9 @@ extension EditorController {
 
     /// Replaces one page's kind + ink in place (same page id, so AI threads stay anchored)
     /// and registers the inverse on the shared undo stack (⌘Z / undo button).
-    func applyPageEdit(_ id: UUID, kind: PageRef.Kind, drawing: PKDrawing,
-                       undoKind: PageRef.Kind, undoDrawing: PKDrawing, actionName: String) {
+    func applyPageEdit(_ id: UUID, kind: PageRef.Kind, drawing: InkDrawing,
+                       undoKind: PageRef.Kind, undoDrawing: InkDrawing, actionName: String) {
         guard let idx = indexByID[id], idx < meta.pages.count else { return }
-        cancelEraseSession()
         dropOverlay(id)                       // the canvas is recreated for the new page size
         dirty.remove(id)
         ink.write(drawing, for: id)

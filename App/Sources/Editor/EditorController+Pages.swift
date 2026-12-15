@@ -130,11 +130,7 @@ extension EditorController: AIPageProvider {
         let px = CGSize(width: max((size.width * s).rounded(), 1), height: max((size.height * s).rounded(), 1))
         let base = page.thumbnail(of: px, for: .cropBox)   // single render of the PDF content
         let drawing = currentDrawing(for: pageID)
-        guard !drawing.strokes.isEmpty else { return base }
-        var inkImage: UIImage?
-        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-            inkImage = drawing.image(from: CGRect(origin: .zero, size: size), scale: s)
-        }
+        guard !drawing.isEmpty else { return base }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
@@ -142,7 +138,9 @@ extension EditorController: AIPageProvider {
             UIColor.white.setFill()
             ctx.fill(CGRect(origin: .zero, size: px))
             base.draw(in: CGRect(origin: .zero, size: px))
-            inkImage?.draw(in: CGRect(origin: .zero, size: px))
+            // Vector ink straight into the same context (multiply highlighter over the page).
+            ctx.cgContext.scaleBy(x: px.width / size.width, y: px.height / size.height)
+            InkRenderer.draw(drawing, in: ctx.cgContext)
         }
     }
 

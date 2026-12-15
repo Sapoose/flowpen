@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 // FlowPen Theme v2 — "Study Paper".
-// Warm paper, ink-black chrome, crisp opaque 1 pt rules, New York serif headings,
+// Warm paper, ink-black chrome, crisp opaque 1 pt rules, Fraunces (72pt Soft SemiBold) headings,
 // and exactly one strong colour: Cobalt, reserved for AI. No gradients: the legacy
 // gradient symbols (`flowGradient`, `flowAngular`, `TileColor.gradient`) are kept so
 // existing call sites compile, but they now resolve to flat fills.
@@ -151,10 +151,20 @@ enum Theme {
     }
 
     // MARK: Typography
-    // Headings: New York (`.serif`). Reading & UI: SF Pro. Labels/numbers: SF Mono.
+    // Headings: Fraunces 72pt Soft SemiBold (bundled, SIL OFL, App/Resources/Fonts). Reading & UI: SF Pro.
+    // Labels/numbers: SF Mono. Fraunces is registered via UIAppFonts; if it is missing, `.custom` falls back
+    // to the system font at the same size.
     enum Font {
-        static let display  = SwiftUI.Font.system(size: 34, weight: .semibold, design: .serif)
-        static let title    = SwiftUI.Font.system(size: 22, weight: .semibold, design: .serif)
+        /// PostScript name of the bundled brand face.
+        static let brandName = "Fraunces72ptSoft-SemiBold"
+        /// Brand heading face at any size (Dynamic Type scales it relative to `style`).
+        static func brand(_ size: CGFloat, relativeTo style: SwiftUI.Font.TextStyle = .title) -> SwiftUI.Font {
+            SwiftUI.Font.custom(brandName, size: size, relativeTo: style)
+        }
+        /// Library title "Kütüphane" (44; apply `.tracking(-0.6)`).
+        static let largeTitle = brand(44, relativeTo: .largeTitle)
+        static let display  = brand(34, relativeTo: .largeTitle)
+        static let title    = brand(22, relativeTo: .title2)
         static let headline = SwiftUI.Font.system(.headline)
         static let body     = SwiftUI.Font.system(.body)
         static let callout  = SwiftUI.Font.system(.callout)
@@ -167,7 +177,7 @@ enum Theme {
         /// Uppercase label (apply `.textCase(.uppercase)` + `.tracking(0.8)`): eyebrows, AI stamp, model tag.
         static let eyebrow  = SwiftUI.Font.system(size: 11, weight: .medium, design: .monospaced)
         /// Serif lede / answer titles.
-        static let serifHeadline = SwiftUI.Font.system(size: 19, weight: .semibold, design: .serif)
+        static let serifHeadline = brand(19, relativeTo: .headline)
         /// Step numerals in answers ("01").
         static let stepNumber = SwiftUI.Font.system(size: 13, weight: .semibold, design: .monospaced)
     }

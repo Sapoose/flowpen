@@ -365,8 +365,8 @@ struct LibraryView: View {
                 .lineLimit(1)
             HStack(alignment: .lastTextBaseline, spacing: Theme.Space.m) {
                 L("Library")
-                    .font(.system(size: 44, weight: .semibold, design: .serif))
-                    .tracking(-1)
+                    .font(Theme.Font.largeTitle)
+                    .tracking(-0.6)
                     .foregroundStyle(Theme.Colors.textPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)

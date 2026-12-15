@@ -11,7 +11,7 @@
 
 import Foundation
 
-public struct InkSmoothingParameters: Equatable {
+public struct InkSmoothingParameters: Equatable, Sendable {
     /// Cutoff frequency (Hz) at zero speed. Lower = smoother slow strokes, more lag at low speed.
     public var minCutoff: Double
     /// Speed coefficient (1/pt). Higher = less lag at speed, a bit more jitter in fast strokes.

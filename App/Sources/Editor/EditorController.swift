@@ -72,6 +72,8 @@ final class EditorController: NSObject, ObservableObject {
     @Published var searchResults: [SearchHit] = []
     @Published var isSearching = false
     @Published private(set) var documentGeneration = 0
+    /// UI tests only: stroke count of the current page's live surface.
+    @Published private(set) var debugStrokeCount = 0
     /// The one open side bar. `.aiHistory` mirrors `ai.historyPresented` (rendered by AIOverlay).
     @Published var activeSidePanel: EditorSidePanel? {
         didSet {
@@ -133,10 +135,8 @@ final class EditorController: NSObject, ObservableObject {
     var freshSpaceIDs: Set<UUID> = []
     /// Long-press "Remove space" on a space that contains ink → confirm first.
     @Published var pendingSpaceRemoval: SpaceMenuRequest?
-    /// Live whole-stroke eraser session.
-    var eraseSession: StrokeEraseSession?
-    /// UI-test hook (`-uitest -erasePreviewHold`): preview kept after lift until the next touch.
-    var heldEraseSession: StrokeEraseSession?
+    /// "Classic pen (PencilKit)" safety net; captured when overlays are created.
+    var usesClassicInk: Bool { AppSettings.shared.useClassicInk }
     /// Extra top content inset so the first page starts below the top bar / top-docked toolbar.
     var useTopInset = true
 
@@ -154,6 +154,9 @@ final class EditorController: NSObject, ObservableObject {
         ink = InkStore(folder: store.inkFolder(for: notebook.id))
         super.init()
         sharedUndo.levelsOfUndo = 50
+        if TestMode.isUITest && ProcessInfo.processInfo.arguments.contains("-seedHeavyInk") {
+            seedHeavyInkForStressTest()
+        }
         configurePDFView()
         configureObservers()
         tools.onChange = { [weak self] in self?.applyTool() }
@@ -395,8 +398,7 @@ final class EditorController: NSObject, ObservableObject {
         searchResults = []
         for o in overlays.values {
             o.loadToken?.cancel()
-            sharedUndo.removeAllActions(withTarget: o.canvas)
-            o.canvas.delegate = nil
+            o.canvas?.delegate = nil
         }
         sharedUndo.removeAllActions()
         overlays.removeAll()
@@ -450,11 +452,7 @@ final class EditorController: NSObject, ObservableObject {
         // Release overlays of pages that disappear (their ink was already saved/split by the caller).
         for id in removedIDs where !keptIDs.contains(id) {
             if dirty.contains(id) { forceSave(id) }
-            if let o = overlays.removeValue(forKey: id) {
-                o.loadToken?.cancel()
-                retireCanvasUndo(o.canvas)
-                o.canvas.delegate = nil
-            }
+            if let o = overlays.removeValue(forKey: id) { release(o) }
             overlayLRU.removeAll { $0 == id }
             displayed.remove(id)
             thumbnails.invalidate(id)
@@ -500,6 +498,16 @@ final class EditorController: NSObject, ObservableObject {
         guard let p = pdfView.currentPage, let id = pageID(for: p), let i = indexByID[id] else { return }
         if i != currentIndex { currentIndex = i }
         meta.lastPageID = id
+        if TestMode.isUITest { refreshDebugInk() }
+    }
+
+    /// UI tests: publish the current page's stroke count (coalesced to once per run loop).
+    func refreshDebugInk() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let id = self.currentPageID, let o = self.overlays[id], o.isLoaded else { return }
+            let n = self.liveDrawing(of: o).strokes.count
+            if n != self.debugStrokeCount { self.debugStrokeCount = n }
+        }
     }
 
     func goToPage(_ index: Int) {
@@ -532,9 +540,20 @@ final class EditorController: NSObject, ObservableObject {
             touch(id)
             return o
         }
-        let o = PageOverlayView(pageID: id, undoManager: sharedUndo)
-        o.canvas.delegate = self
-        o.strokeEraser.addTarget(self, action: #selector(handleStrokeErase(_:)))
+        let o = PageOverlayView(pageID: id, undoManager: sharedUndo, classic: usesClassicInk)
+        o.canvas?.delegate = self
+        if let v = o.inkView {
+            v.scrollView = scrollView
+            v.allowsFinger = TestMode.isUITest
+            v.holdsErasePreview = TestMode.isUITest && ProcessInfo.processInfo.arguments.contains("-erasePreviewHold")
+            v.displayScale = pdfView.scaleFactor
+            v.onCommit = { [weak self, weak v] old, new in
+                guard let self, let v else { return }
+                self.inkCommitted(v, old: old, new: new)
+            }
+            v.onGestureEnd = { [weak self] in self?.strokeDidEnd() }
+            if TestMode.isUITest { v.onDrawingChanged = { [weak self] in self?.refreshDebugInk() } }
+        }
         configure(o, tool: tools.pkTool)
         o.markerScale = 1 / max(pdfView.scaleFactor, 0.05)
         o.onMarkerTap = { [weak self] threadID in self?.ai?.open(threadID: threadID) }
@@ -552,7 +571,15 @@ final class EditorController: NSObject, ObservableObject {
         guard let o = view as? PageOverlayView, overlays[o.pageID] === o else { return }
         displayed.insert(o.pageID)
         o.markerScale = 1 / max(pdfView.scaleFactor, 0.05)
-        if pdfView.scaleFactor > fitInkZoom * 1.05 { scheduleInkZoomUpdate() } else { o.inkZoom = fitInkZoom }
+        if let v = o.inkView {
+            v.displayScale = pdfView.scaleFactor
+            if v.scrollView == nil { v.scrollView = scrollView }
+            v.resumeTiles()
+        } else if pdfView.scaleFactor > fitInkZoom * 1.05 {
+            scheduleInkZoomUpdate()
+        } else {
+            o.inkZoom = fitInkZoom
+        }
         if !o.isLoaded, o.loadToken?.isCancelled ?? true { loadDrawing(into: o) }
     }
 
@@ -562,7 +589,8 @@ final class EditorController: NSObject, ObservableObject {
         // Not loaded and nothing drawn yet: skip decoding. (Dirty ones keep loading so they can merge + save.)
         if !o.isLoaded, !dirty.contains(o.pageID) { o.loadToken?.cancel() }
         saveIfDirty(o.pageID)
-        o.inkZoom = min(o.inkZoom, fitInkZoom)          // release the large backing store while offscreen
+        o.inkView?.suspendTiles()                       // free tile memory while offscreen
+        if o.canvas != nil { o.inkZoom = min(o.inkZoom, fitInkZoom) }
         evictIfNeeded()
     }
 
@@ -578,25 +606,33 @@ final class EditorController: NSObject, ObservableObject {
     }
 
     func dropOverlay(_ id: UUID) {
-        if let o = overlays.removeValue(forKey: id) {
-            o.loadToken?.cancel()
-            retireCanvasUndo(o.canvas)
-            o.canvas.delegate = nil
-        }
+        if let o = overlays.removeValue(forKey: id) { release(o) }
         overlayLRU.removeAll { $0 == id }
         displayed.remove(id)
     }
 
-    /// Removes a released canvas's undo actions. Deferred (canvas kept alive until then) so it never
-    /// mutates the undo stack while an undo/redo is running.
-    func retireCanvasUndo(_ canvas: InkCanvasView) {
+    /// Cancels loading, detaches delegates and removes the overlay's undo actions.
+    func release(_ o: PageOverlayView) {
+        o.loadToken?.cancel()
+        o.canvas?.delegate = nil
+        o.inkView?.mode = .none                     // re-enables PDF scrolling if mid-gesture
+        o.inkView?.onCommit = nil
+        o.inkView?.onGestureEnd = nil
+        o.inkView?.suspendTiles()
+        if let c = o.canvas { retireUndo(target: c) }
+        if let v = o.inkView { retireUndo(target: v) }
+    }
+
+    /// Removes a released surface's undo actions. Deferred (target kept alive until then) so it
+    /// never mutates the undo stack while an undo/redo is running.
+    func retireUndo(target: AnyObject) {
         if sharedUndo.isUndoing || sharedUndo.isRedoing {
             DispatchQueue.main.async { [weak self] in
-                self?.sharedUndo.removeAllActions(withTarget: canvas)
+                self?.sharedUndo.removeAllActions(withTarget: target)
                 self?.updateUndoState()
             }
         } else {
-            sharedUndo.removeAllActions(withTarget: canvas)
+            sharedUndo.removeAllActions(withTarget: target)
         }
     }
 
@@ -608,8 +644,12 @@ final class EditorController: NSObject, ObservableObject {
     }
 
     private func trimMemory() {
-        commitHeldErase()
-        for o in overlays.values { o.inkZoom = min(fitInkZoom, 1) }   // drop high-res backing stores
+        for o in overlays.values {
+            if o.canvas != nil { o.inkZoom = min(fitInkZoom, 1) }     // drop high-res backing stores
+            if !displayed.contains(o.pageID) { o.inkView?.suspendTiles() }
+            o.inkView?.commitHeldErase()
+        }
+        for o in overlays.values { (o.inkView?.layer.sublayers?.first as? InkTiledLayer)?.cache.removeAll() }
         saveAllInk()
         for id in overlayLRU where isEvictable(id, keep: nil) { dropOverlay(id) }
         overlayLRU.removeAll { overlays[$0] == nil }
@@ -623,48 +663,49 @@ final class EditorController: NSObject, ObservableObject {
         o.loadToken = token
         ink.load(id, token: token) { [weak self, weak o] loaded in
             guard let self, let o, o.loadToken === token else { return }
-            let existing = o.canvas.drawing
-            if let loaded {
-                let merged = existing.strokes.isEmpty ? loaded : loaded.appending(existing)
-                o.canvas.isLoadingDrawing = true
-                o.canvas.drawing = merged
-                o.canvas.isLoadingDrawing = false
+            var drewBeforeLoad = false
+            if let v = o.inkView {
+                // Strokes drawn before the file arrived are kept on top.
+                drewBeforeLoad = !v.drawing.isEmpty
+                if let loaded {
+                    v.setDrawing(InkDrawing(strokes: loaded.strokes + v.drawing.strokes))
+                }
+            } else if let c = o.canvas {
+                drewBeforeLoad = !c.drawing.strokes.isEmpty
+                if let loaded {
+                    let pk = PencilKitBridge.pkDrawing(from: loaded)
+                    c.isLoadingDrawing = true
+                    c.drawing = drewBeforeLoad ? pk.appending(c.drawing) : pk
+                    c.isLoadingDrawing = false
+                }
             }
-            o.canvas.lastStrokeCount = o.canvas.drawing.strokes.count
             o.isLoaded = true
             o.loadToken = nil
-            if !existing.strokes.isEmpty {
+            if TestMode.isUITest { self.refreshDebugInk() }
+            if drewBeforeLoad {
                 self.dirty.insert(id)
                 self.scheduleSave()
             }
         }
     }
 
-    /// Whole-stroke eraser runs our own preview eraser instead of PencilKit's `.vector` eraser.
-    var isStrokeEraserActive: Bool { tools.tool == .eraser && tools.eraserMode == .stroke }
-
     func configure(_ o: PageOverlayView, tool: PKTool) {
-        let canvas = o.canvas
+        if let v = o.inkView {
+            v.mode = tools.inkMode
+            return
+        }
+        guard let canvas = o.canvas else { return }
         canvas.tool = tool
-        let strokeEraser = isStrokeEraserActive
-        let drawing = tools.isDrawingTool && !strokeEraser
+        let drawing = tools.isDrawingTool
         if canvas.isUserInteractionEnabled != drawing { canvas.isUserInteractionEnabled = drawing }
         let policy: PKCanvasViewDrawingPolicy = (TestMode.isUITest && drawing) ? .anyInput : .pencilOnly
         if canvas.drawingPolicy != policy { canvas.drawingPolicy = policy }
-        canvas.drawingGestureRecognizer.isEnabled = !strokeEraser
-        o.capturesTouches = strokeEraser
-        o.strokeEraser.isEnabled = strokeEraser
-        if !strokeEraser { o.showErasePreview(nil) }
-        var types = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
-        if TestMode.isUITest { types.append(NSNumber(value: UITouch.TouchType.direct.rawValue)) }
-        o.strokeEraser.allowedTouchTypes = types
     }
 
     // MARK: - Tools
 
     func applyTool() {
         let pk = tools.pkTool
-        if !isStrokeEraserActive { commitHeldErase(); if eraseSession != nil { cancelEraseSession() } }
         for o in overlays.values { configure(o, tool: pk) }
         if tools.tool != .eraser { pendingAutoReturn = false }
         updateLassoView()
@@ -705,15 +746,9 @@ final class EditorController: NSObject, ObservableObject {
 
     // MARK: - Ink changes & saving
 
+    /// Classic (PencilKit) canvas changed.
     func drawingDidChange(_ canvas: PKCanvasView) {
-        guard let c = canvas as? InkCanvasView, let id = c.pageID else { return }
-        if c.isLoadingDrawing { c.lastStrokeCount = c.drawing.strokes.count; return }
-        if c.isProgrammaticChange { return }
-        if c.drawing.strokes.count == c.lastStrokeCount + 1,
-           tools.tool == .pen || tools.tool == .highlighter {
-            smoothLastStroke(c)
-        }
-        c.lastStrokeCount = c.drawing.strokes.count
+        guard let c = canvas as? InkCanvasView, !c.isLoadingDrawing, let id = c.pageID else { return }
         dirty.insert(id)
         thumbnails.invalidate(id)
         scheduleSave()
@@ -731,10 +766,16 @@ final class EditorController: NSObject, ObservableObject {
 
     func saveIfDirty(_ id: UUID) {
         guard dirty.contains(id), let o = overlays[id], o.isLoaded else { return }
-        if eraseSession?.pageID == id { return }   // canvas shows the eraser preview; save after lift
         dirty.remove(id)
-        ink.write(o.canvas.drawing, for: id)          // value copy; encoded on the ink queue
+        ink.write(liveDrawing(of: o), for: id)        // value copy; encoded on the ink queue
         thumbnails.invalidate(id)
+    }
+
+    /// The overlay's drawing in the canonical format (classic canvas converted).
+    func liveDrawing(of o: PageOverlayView) -> InkDrawing {
+        if let v = o.inkView { return v.drawing }
+        if let c = o.canvas { return PencilKitBridge.inkDrawing(from: c.drawing) }
+        return InkDrawing()
     }
 
     /// Saves a dirty page even if its disk drawing hasn't loaded yet (merges disk + live strokes).
@@ -777,12 +818,14 @@ final class EditorController: NSObject, ObservableObject {
         ink.whenFlushed { box.end() }
     }
 
-    /// Current drawing of a page: live canvas if loaded, otherwise from disk.
-    func currentDrawing(for id: UUID) -> PKDrawing {
-        if let session = eraseSession, session.pageID == id { return session.original }
-        if let o = overlays[id], o.isLoaded { return o.canvas.drawing }
-        let disk = ink.loadSync(id) ?? PKDrawing()
-        if let o = overlays[id], !o.canvas.drawing.strokes.isEmpty { return disk.appending(o.canvas.drawing) }
+    /// Current drawing of a page: live surface if loaded, otherwise from disk.
+    func currentDrawing(for id: UUID) -> InkDrawing {
+        if let o = overlays[id], o.isLoaded { return liveDrawing(of: o) }
+        let disk = ink.loadSync(id) ?? InkDrawing()
+        if let o = overlays[id] {
+            let live = liveDrawing(of: o)
+            if !live.isEmpty { return InkDrawing(strokes: disk.strokes + live.strokes) }
+        }
         return disk
     }
 
@@ -807,9 +850,13 @@ final class EditorController: NSObject, ObservableObject {
     // MARK: - Zoom crispness
 
     private func scaleDidChange() {
-        let s = 1 / max(pdfView.scaleFactor, 0.05)
-        for o in overlays.values { o.markerScale = s }   // cheap layout only, no ink re-render
-        scheduleInkZoomUpdate()
+        let scale = pdfView.scaleFactor
+        let s = 1 / max(scale, 0.05)
+        for o in overlays.values {
+            o.markerScale = s                              // cheap layout only, no ink re-render
+            o.inkView?.displayScale = scale                // tiles re-render themselves at the new LOD
+        }
+        if overlays.values.contains(where: { $0.canvas != nil }) { scheduleInkZoomUpdate() }
     }
 
     /// Re-renders ink at the new zoom only after the pinch/zoom has settled (never per frame).
@@ -831,10 +878,10 @@ final class EditorController: NSObject, ObservableObject {
 
     /// High-res only for canvases on screen, within per-canvas (8 MP) and total (24 MP) budgets.
     func updateVisibleInkZoom() {
-        let visible = overlays.values.filter { displayed.contains($0.pageID) }
+        let visible = overlays.values.filter { displayed.contains($0.pageID) && $0.canvas != nil }
         let perCanvasBudget = min(8_000_000, 24_000_000 / CGFloat(max(visible.count, 1)))
         for o in visible { applyCanvasScale(o, budget: perCanvasBudget) }
-        for o in overlays.values where !displayed.contains(o.pageID) {
+        for o in overlays.values where !displayed.contains(o.pageID) && o.canvas != nil {
             if abs(o.inkZoom - fitInkZoom) > 0.01 { o.inkZoom = min(o.inkZoom, fitInkZoom) }
         }
     }

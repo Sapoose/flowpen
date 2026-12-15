@@ -64,6 +64,16 @@ struct EditorView: View {
                 }
 
                 AIOverlay(controller: ai)
+
+                if TestMode.isUITest {
+                    // Invisible probe for UI tests: stroke count of the current page.
+                    Rectangle().fill(Color.white.opacity(0.001))
+                        .frame(width: 2, height: 2)
+                        .accessibilityElement()
+                        .accessibilityIdentifier("inkStrokeCount")
+                        .accessibilityValue(Text(verbatim: "\(editor.debugStrokeCount)"))
+                        .allowsHitTesting(false)
+                }
             }
             .coordinateSpace(name: Self.rootSpace)
             .animation(Theme.Motion.fade, value: isDraggingToolbar)
@@ -78,6 +88,7 @@ struct EditorView: View {
         }
         .background(Theme.Colors.canvas.ignoresSafeArea())
         .onChange(of: settings.toolbarDockRaw) { editor.applyTopInset() }
+        .onChange(of: settings.useClassicInk) { editor.inkModeDidChange() }
         .onDisappear { editor.saveAll(); ai.teardown() }
         // Full screen with its own single Done; the editor underneath is untouched (same page/zoom).
         .fullScreenCover(isPresented: $showSettings) {
@@ -203,6 +214,10 @@ struct EditorView: View {
                     Label { Text("Insert blank page", tableName: "Editor") } icon: { Image(systemName: "doc.badge.plus") }
                 }
                 .accessibilityIdentifier("insertBlankPage")
+                Toggle(isOn: $settings.useClassicInk) {
+                    Label { Text("Classic pen (PencilKit)", tableName: "Editor") } icon: { Image(systemName: "pencil.and.scribble") }
+                }
+                .accessibilityIdentifier("classicInkToggle")
                 Button {
                     editor.activeSidePanel = nil
                     showSettings = true

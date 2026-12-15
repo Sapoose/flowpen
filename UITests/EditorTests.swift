@@ -48,6 +48,35 @@ final class EditorTests: XCTestCase {
         point(a.0, a.1).press(forDuration: 0.05, thenDragTo: point(b.0, b.1))
     }
 
+    /// Slow drag: many touch samples (exercises the live smoothing / builder).
+    private func slowStroke(from a: (CGFloat, CGFloat), to b: (CGFloat, CGFloat)) {
+        point(a.0, a.1).press(forDuration: 0.05, thenDragTo: point(b.0, b.1),
+                              withVelocity: .slow, thenHoldForDuration: 0.05)
+    }
+
+    private func strokeCount() -> Int {
+        Int((element("inkStrokeCount").value as? String) ?? "") ?? -1
+    }
+
+    private func waitForStrokeCount(_ check: (Int) -> Bool, timeout: TimeInterval = 8) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if check(strokeCount()) { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        return false
+    }
+
+    private func selectEraserMode(_ label: String) {
+        element("tool-eraser").tap()
+        if element("eraserMode").waitForExistence(timeout: 1) == false { element("tool-eraser").tap() }
+        if element("eraserMode").waitForExistence(timeout: 3) {
+            let b = app.buttons[label]
+            if b.exists { b.tap() }
+            dismissPopover()
+        }
+    }
+
     private func pillValue() -> String {
         (element("pagePill").value as? String) ?? ""
     }
@@ -245,13 +274,7 @@ final class EditorTests: XCTestCase {
         sleep(1)
 
         // Whole-stroke eraser: touched strokes fade, removed only on the next touch/lift commit.
-        element("tool-eraser").tap()
-        element("tool-eraser").tap()        // options
-        if element("eraserMode").waitForExistence(timeout: 3) {
-            let strokeMode = app.buttons["Stroke"]
-            if strokeMode.exists { strokeMode.tap() }
-            dismissPopover()
-        }
+        selectEraserMode("Stroke")
         stroke(from: (0.50, 0.36), to: (0.50, 0.50))
         sleep(1)
         shot("21b-erase-preview")
@@ -266,6 +289,80 @@ final class EditorTests: XCTestCase {
         sleep(2)                            // let PDFKit + PencilKit re-render at the new scale
         shot("29-ink-zoomed")
         XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    func test7_InkEngine() throws {
+        // Pen: several slow strokes (many points each) + a highlighter stroke.
+        element("tool-pen").tap()
+        if element("penColor-0").waitForExistence(timeout: 1) { dismissPopover() }   // pen was already active
+        slowStroke(from: (0.25, 0.40), to: (0.70, 0.46))
+        slowStroke(from: (0.25, 0.48), to: (0.70, 0.42))
+        slowStroke(from: (0.30, 0.55), to: (0.62, 0.60))
+        element("tool-highlighter").tap()
+        slowStroke(from: (0.22, 0.34), to: (0.75, 0.34))
+        XCTAssertTrue(waitForStrokeCount { $0 >= 4 }, "Expected ≥ 4 strokes, got \(strokeCount())")
+        shot("30-ink-engine")
+
+        // Zoom ×3: tiles re-render crisp once the pinch settles.
+        element("tool-hand").tap()
+        canvas.pinch(withScale: 3, velocity: 2)
+        sleep(2)
+        shot("29-ink-zoomed")
+        canvas.pinch(withScale: 0.34, velocity: -2)
+        sleep(1)
+
+        // Partial eraser cuts strokes immediately.
+        selectEraserMode("Partial")
+        let before = strokeCount()
+        stroke(from: (0.47, 0.36), to: (0.47, 0.62))
+        sleep(1)
+        XCTAssertNotEqual(strokeCount(), before, "Partial erase should change the strokes")
+        shot("31-partial-erase")
+
+        // Lasso (diagonal drag = rectangle select), then drag the selection.
+        element("tool-lasso").tap()
+        stroke(from: (0.16, 0.30), to: (0.80, 0.66))
+        sleep(1)
+        stroke(from: (0.50, 0.47), to: (0.50, 0.72))
+        sleep(1)
+        shot("32-lasso-move")
+
+        // Undo / redo.
+        let undo = element("undoButton")
+        XCTAssertTrue(undo.isEnabled)
+        undo.tap()
+        XCTAssertTrue(element("redoButton").isEnabled)
+        element("redoButton").tap()
+        sleep(1)
+
+        // Close and reopen: ink persisted.
+        let saved = strokeCount()
+        XCTAssertGreaterThan(saved, 0)
+        element("backButton").tap()
+        let tile = element("notebookTile-Calculus Sample")
+        XCTAssertTrue(tile.waitForExistence(timeout: 10))
+        tile.tap()
+        XCTAssertTrue(element("pagePill").waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForStrokeCount { $0 == saved }, "Reopened page should have \(saved) strokes, got \(strokeCount())")
+        shot("33-ink-reopened")
+    }
+
+    func test8_StressHeavyInk() throws {
+        let start = Date()
+        app.terminate()
+        launchAndOpen(["-uitest", "-seedHeavyInk"])
+        element("tool-hand").tap()
+        for _ in 0..<14 { canvas.swipeUp(velocity: .fast) }
+        canvas.pinch(withScale: 2.5, velocity: 2)
+        sleep(1)
+        for _ in 0..<4 { canvas.swipeUp(velocity: .fast) }
+        canvas.pinch(withScale: 0.4, velocity: -2)
+        for _ in 0..<14 { canvas.swipeDown(velocity: .fast) }
+        sleep(1)
+        XCTAssertEqual(app.state, .runningForeground, "App must survive heavy ink scrolling/zooming")
+        XCTAssertTrue(element("pagePill").exists)
+        shot("34-heavy-ink")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 90, "Stress run took too long")
     }
 
     func test5_DockLeft() throws {

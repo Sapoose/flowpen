@@ -3,13 +3,13 @@
 import Foundation
 
 /// Drawing tool of a stroke.
-public enum InkTool: UInt8, Codable, CaseIterable {
+public enum InkTool: UInt8, Codable, CaseIterable, Sendable {
     case pen = 0
     case highlighter = 1
 }
 
 /// Colour packed as 0xRRGGBBAA.
-public struct InkColor: Equatable, Hashable, Codable {
+public struct InkColor: Equatable, Hashable, Codable, Sendable {
     public var rgba: UInt32
 
     public init(rgba: UInt32) { self.rgba = rgba }
@@ -35,7 +35,7 @@ public struct InkColor: Equatable, Hashable, Codable {
 
 /// One ink stroke. `width` is the perfect-freehand `size` (nominal diameter in page points).
 /// Bounds are cached and kept up to date when `points` or `width` change.
-public struct InkStroke: Equatable, Identifiable {
+public struct InkStroke: Equatable, Identifiable, Sendable {
     public var id: UUID
     public var tool: InkTool
     public var color: InkColor
@@ -82,7 +82,7 @@ public struct InkStroke: Equatable, Identifiable {
 }
 
 /// An ordered list of strokes (one page). Back-to-front order.
-public struct InkDrawing: Equatable {
+public struct InkDrawing: Equatable, Sendable {
     public var strokes: [InkStroke]
 
     public init(strokes: [InkStroke] = []) { self.strokes = strokes }

@@ -1,6 +1,5 @@
 import Foundation
 import PDFKit
-import PencilKit
 import UIKit
 
 /// Flattens a notebook (original PDF + inserted pages + ink) into a single PDF in the temp folder.
@@ -134,16 +133,14 @@ enum PDFExporter {
         }
     }
 
+    /// Ink as vector fills straight into the PDF context (sharp at any zoom in the exported PDF).
+    /// Reads `.ink` (or converts a legacy PencilKit `.drawing` in memory) via the editor's store.
     private static func drawInk(_ pageID: UUID, size: CGSize, inkFolder: URL) {
-        let url = inkFolder.appendingPathComponent("\(pageID.uuidString).drawing")
-        guard let data = try? Data(contentsOf: url),
-              let drawing = try? PKDrawing(data: data),
-              !drawing.strokes.isEmpty else { return }
-        let rect = CGRect(origin: .zero, size: size)
-        var image: UIImage?
-        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-            image = drawing.image(from: rect, scale: 2)
-        }
-        image?.draw(in: rect)
+        guard let drawing = InkStore.readOnly(folder: inkFolder, id: pageID), !drawing.isEmpty,
+              let ctx = UIGraphicsGetCurrentContext() else { return }
+        ctx.saveGState()
+        ctx.clip(to: CGRect(origin: .zero, size: size))
+        InkRenderer.draw(drawing, in: ctx)
+        ctx.restoreGState()
     }
 }

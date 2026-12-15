@@ -18,6 +18,7 @@ targets:
     platform: iOS
     sources:
       - path: App/Sources
+      - path: InkCore/Sources/InkCore
       - path: App/Resources
         excludes: ["Web/**"]
       - path: App/Resources/Web
@@ -47,6 +48,7 @@ targets:
         FPAPIBaseURL: $(FLOWPEN_API_URL)
         FPAppKey: $(FLOWPEN_APP_KEY)
         CFBundleLocalizations: [en, tr]
+        UIAppFonts: [Fraunces72ptSoft-SemiBold.ttf]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sarp.flowpen

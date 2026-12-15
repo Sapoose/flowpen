@@ -13,10 +13,12 @@ final class InkLoadToken: @unchecked Sendable {
     func cancel() { lock.lock(); _cancelled = true; lock.unlock() }
 }
 
-/// Reads/writes `PKDrawing` files off the main thread.
-/// - Writes: serial queue; encoding (`dataRepresentation()`) happens there; atomic file writes.
+/// Per-page ink files: `<pageID>.ink` (InkDrawing binary v1, canonical format).
+/// - Writes: serial queue; encoding happens there; atomic file writes.
 /// - Reads: separate concurrent queue, cancellable per overlay. Drawings whose write is still
 ///   pending are served from memory so a read never sees a stale file.
+/// - Migration: a page with a legacy `<pageID>.drawing` (PencilKit) and no `.ink` is converted
+///   on first read, `.ink` is written and the legacy file is kept as `.drawing.bak` (never deleted).
 /// - A file that fails to decode is renamed to `.bad` (never silently overwritten).
 final class InkStore: @unchecked Sendable {
     let folder: URL
@@ -24,7 +26,7 @@ final class InkStore: @unchecked Sendable {
     private let readQueue = DispatchQueue(label: "flowpen.editor.ink.read", qos: .userInitiated, attributes: .concurrent)
     private let lock = NSLock()
     /// id -> (generation, drawing or nil for delete) for writes not yet on disk.
-    private var pending: [UUID: (Int, PKDrawing?)] = [:]
+    private var pending: [UUID: (Int, InkDrawing?)] = [:]
     private var generation = 0
 
     init(folder: URL) {
@@ -32,20 +34,22 @@ final class InkStore: @unchecked Sendable {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 
-    func url(for id: UUID) -> URL { folder.appendingPathComponent("\(id.uuidString).drawing") }
+    func url(for id: UUID) -> URL { Self.inkURL(folder: folder, id: id) }
 
-    private func pendingDrawing(_ id: UUID) -> (Bool, PKDrawing?) {
+    static func inkURL(folder: URL, id: UUID) -> URL { folder.appendingPathComponent("\(id.uuidString).ink") }
+    static func legacyURL(folder: URL, id: UUID) -> URL { folder.appendingPathComponent("\(id.uuidString).drawing") }
+
+    private func pendingDrawing(_ id: UUID) -> (Bool, InkDrawing?) {
         lock.lock(); defer { lock.unlock() }
         if let p = pending[id] { return (true, p.1) }
         return (false, nil)
     }
 
-    func load(_ id: UUID, token: InkLoadToken, completion: @escaping @MainActor (PKDrawing?) -> Void) {
-        let u = url(for: id)
+    func load(_ id: UUID, token: InkLoadToken, completion: @escaping @MainActor (InkDrawing?) -> Void) {
         readQueue.async { [self] in
             guard !token.isCancelled else { return }
             let (hasPending, p) = pendingDrawing(id)
-            let drawing = hasPending ? p : Self.read(u, token: token)
+            let drawing = hasPending ? p : readMigrating(id, token: token)
             guard !token.isCancelled else { return }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
@@ -57,16 +61,16 @@ final class InkStore: @unchecked Sendable {
     }
 
     /// Synchronous read on the calling thread (pending writes win over the file).
-    func loadSync(_ id: UUID) -> PKDrawing? {
+    func loadSync(_ id: UUID) -> InkDrawing? {
         let (hasPending, p) = pendingDrawing(id)
         if hasPending { return p }
-        return Self.read(url(for: id), token: nil)
+        return readMigrating(id, token: nil)
     }
 
     /// Queues a write; nil or an empty drawing deletes the file. Encoding runs on the write queue.
-    func write(_ drawing: PKDrawing?, for id: UUID) {
+    func write(_ drawing: InkDrawing?, for id: UUID) {
         let u = url(for: id)
-        let value: PKDrawing? = (drawing?.strokes.isEmpty ?? true) ? nil : drawing
+        let value: InkDrawing? = (drawing?.isEmpty ?? true) ? nil : drawing
         lock.lock()
         generation += 1
         let gen = generation
@@ -74,8 +78,7 @@ final class InkStore: @unchecked Sendable {
         lock.unlock()
         writeQueue.async { [self] in
             if let value {
-                let data = value.dataRepresentation()
-                try? data.write(to: u, options: .atomic)
+                try? value.serializedData().write(to: u, options: .atomic)
             } else {
                 try? FileManager.default.removeItem(at: u)
             }
@@ -95,11 +98,47 @@ final class InkStore: @unchecked Sendable {
         }
     }
 
-    private static func read(_ u: URL, token: InkLoadToken?) -> PKDrawing? {
+    /// Reads `.ink`; migrates a legacy `.drawing` once (writes `.ink`, keeps `.drawing.bak`).
+    private func readMigrating(_ id: UUID, token: InkLoadToken?) -> InkDrawing? {
+        let inkURL = url(for: id)
+        if FileManager.default.fileExists(atPath: inkURL.path) {
+            return Self.decode(inkURL, token: token)
+        }
+        let legacy = Self.legacyURL(folder: folder, id: id)
+        guard let converted = Self.convertLegacy(legacy) else { return nil }
+        // Write the canonical file through the write queue so it is ordered with later saves.
+        let data = converted.serializedData()
+        writeQueue.sync {
+            if !FileManager.default.fileExists(atPath: inkURL.path) {
+                try? data.write(to: inkURL, options: .atomic)
+            }
+        }
+        var bak = legacy.appendingPathExtension("bak")
+        if FileManager.default.fileExists(atPath: bak.path) {
+            bak = legacy.appendingPathExtension("\(Int(Date().timeIntervalSince1970)).bak")
+        }
+        try? FileManager.default.moveItem(at: legacy, to: bak)
+        return converted
+    }
+
+    /// Read-only access (thumbnails, export): `.ink`, else an in-memory conversion of `.drawing`.
+    static func readOnly(folder: URL, id: UUID) -> InkDrawing? {
+        let inkURL = inkURL(folder: folder, id: id)
+        if let data = try? Data(contentsOf: inkURL) { return try? InkDrawing(serializedData: data) }
+        return convertLegacy(legacyURL(folder: folder, id: id))
+    }
+
+    private static func convertLegacy(_ url: URL) -> InkDrawing? {
+        guard let data = try? Data(contentsOf: url), let pk = try? PKDrawing(data: data) else { return nil }
+        let d = PencilKitBridge.inkDrawing(from: pk)
+        return d.isEmpty ? nil : d
+    }
+
+    private static func decode(_ u: URL, token: InkLoadToken?) -> InkDrawing? {
         guard let data = try? Data(contentsOf: u) else { return nil }
         if token?.isCancelled == true { return nil }
         do {
-            return try PKDrawing(data: data)
+            return try InkDrawing(serializedData: data)
         } catch {
             // Keep the corrupt file for recovery instead of overwriting it later.
             let stamp = Int(Date().timeIntervalSince1970)
@@ -110,7 +149,7 @@ final class InkStore: @unchecked Sendable {
     }
 }
 
-// MARK: - Canvas
+// MARK: - Classic canvas (PencilKit safety net)
 
 /// PKCanvasView that shares one undo manager across all pages so the toolbar's undo/redo work everywhere.
 final class InkCanvasView: PKCanvasView {
@@ -118,43 +157,30 @@ final class InkCanvasView: PKCanvasView {
     weak var sharedUndoManager: UndoManager?
     /// True while the editor assigns a drawing loaded from disk (not a user edit).
     var isLoadingDrawing = false
-    /// True while the editor sets the drawing itself (smoothing, eraser preview, undo snapshots).
-    var isProgrammaticChange = false
-    /// Stroke count after the last change, to detect "one new stroke was added".
-    var lastStrokeCount = 0
 
     override var undoManager: UndoManager? { sharedUndoManager ?? super.undoManager }
 }
 
 /// Overlay PDFKit places on top of a page (page overlay coordinates: points, origin top-left,
-/// size = displayed crop box). Hosts the ink canvas and the AI margin markers.
+/// size = displayed crop box). Hosts the ink surface (native `InkPageView`, or the classic
+/// PencilKit canvas) and the AI margin markers.
 final class PageOverlayView: UIView {
     let pageID: UUID
-    let canvas: InkCanvasView
+    /// Native ink engine surface (nil in classic mode).
+    let inkView: InkPageView?
+    /// Classic PencilKit canvas (nil in native mode).
+    let canvas: InkCanvasView?
     var isLoaded = false
     /// Token of the in-flight ink load (cancelled when the overlay is released).
     var loadToken: InkLoadToken?
-    /// Whole-stroke eraser with preview (enabled only in that eraser mode).
-    let strokeEraser = ImmediatePanGestureRecognizer()
-    /// When true the overlay itself takes touches (stroke eraser) instead of passing them through.
-    var capturesTouches = false
     var onMarkerTap: ((UUID) -> Void)?
 
-    /// Ink render zoom `z` (zoom compensation): the canvas is laid out at page size × z with a
-    /// 1/z transform and its own zoomScale = z, so PDFKit's ×z transform cancels out and PencilKit
-    /// renders at native pixel density. Drawing coordinates stay in page points.
+    /// Classic mode only — zoom compensation for the PencilKit canvas (see layoutCanvasForZoom).
     var inkZoom: CGFloat = 1 {
         didSet { if abs(oldValue - inkZoom) > 0.001 { appliedInkLayout = .zero; setNeedsLayout() } }
     }
     private var appliedInkLayout: CGRect = .zero
     private var appliedZoom: CGFloat = 0
-
-    /// Faded image of strokes being erased (whole-stroke eraser preview).
-    let erasePreview = UIImageView()
-    /// During a stroke-erase drag the canvas is hidden and this image shows the kept strokes
-    /// (UIKit image updates render immediately; PencilKit may defer re-rendering mid-gesture).
-    let eraseSnapshot = UIImageView()
-    private var snapshotScale: CGFloat = 2
 
     /// 1 / zoom, so markers keep a constant on-screen size.
     var markerScale: CGFloat = 1 {
@@ -168,43 +194,40 @@ final class PageOverlayView: UIView {
     private var spaceLabelRect: CGRect = .zero
     private var markerSignature = ""
 
-    init(pageID: UUID, undoManager: UndoManager) {
+    init(pageID: UUID, undoManager: UndoManager, classic: Bool) {
         self.pageID = pageID
-        canvas = InkCanvasView(frame: .zero)
+        if classic {
+            let c = InkCanvasView(frame: .zero)
+            c.pageID = pageID
+            c.sharedUndoManager = undoManager
+            c.backgroundColor = .clear
+            c.isOpaque = false
+            c.isScrollEnabled = false
+            c.showsVerticalScrollIndicator = false
+            c.showsHorizontalScrollIndicator = false
+            c.contentInsetAdjustmentBehavior = .never
+            // Ink keeps its authored colors in dark mode (PencilKit would otherwise invert black ink).
+            c.overrideUserInterfaceStyle = .light
+            c.accessibilityIdentifier = "inkCanvas"
+            canvas = c
+            inkView = nil
+        } else {
+            canvas = nil
+            inkView = InkPageView(pageID: pageID)
+        }
         super.init(frame: .zero)
         backgroundColor = .clear
         isOpaque = false
-        canvas.pageID = pageID
-        canvas.sharedUndoManager = undoManager
-        canvas.backgroundColor = .clear
-        canvas.isOpaque = false
-        canvas.isScrollEnabled = false
-        canvas.showsVerticalScrollIndicator = false
-        canvas.showsHorizontalScrollIndicator = false
-        canvas.contentInsetAdjustmentBehavior = .never
-        // Ink keeps its authored colors in dark mode (PencilKit would otherwise invert black ink).
-        canvas.overrideUserInterfaceStyle = .light
-        canvas.accessibilityIdentifier = "inkCanvas"
-        canvas.layer.shouldRasterize = false
         layer.shouldRasterize = false
-        addSubview(canvas)
-        erasePreview.isUserInteractionEnabled = false
-        erasePreview.alpha = 0.3
-        erasePreview.isHidden = true
-        erasePreview.accessibilityIdentifier = "erasePreview"
-        eraseSnapshot.isUserInteractionEnabled = false
-        eraseSnapshot.isHidden = true
-        addSubview(eraseSnapshot)
-        addSubview(erasePreview)
-        strokeEraser.isEnabled = false
-        strokeEraser.cancelsTouchesInView = true
-        addGestureRecognizer(strokeEraser)
+        if let canvas { addSubview(canvas) }
+        if let inkView { addSubview(inkView) }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if let inkView, inkView.frame != bounds { inkView.frame = bounds }
         layoutCanvasForZoom()
         // 1 pt page edge at constant on-screen width (Theme v2: pages are outlined).
         layer.borderColor = UIColor(Theme.Colors.pageEdge).resolvedColor(with: traitCollection).cgColor
@@ -214,7 +237,7 @@ final class PageOverlayView: UIView {
     }
 
     private func layoutCanvasForZoom() {
-        guard bounds.width > 0, bounds.height > 0 else { return }
+        guard let canvas, bounds.width > 0, bounds.height > 0 else { return }
         let z = max(inkZoom, 0.25)
         guard appliedInkLayout != bounds || abs(appliedZoom - z) > 0.001 else { return }
         appliedInkLayout = bounds
@@ -233,78 +256,9 @@ final class PageOverlayView: UIView {
         canvas.center = CGPoint(x: bounds.midX, y: bounds.midY)
     }
 
-    /// Starts erase feedback: hides the live canvas behind an image of the current ink.
-    func beginEraseSnapshot(_ drawing: PKDrawing) {
-        guard bounds.width > 0, bounds.height > 0 else { return }
-        let screen = window?.screen.scale ?? 2
-        let cap = sqrt(8_000_000 / (bounds.width * bounds.height))
-        snapshotScale = max(1, min(screen * min(max(inkZoom, 1), 2), cap))
-        var image: UIImage?
-        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-            image = drawing.image(from: bounds, scale: snapshotScale)
-        }
-        eraseSnapshot.image = image
-        eraseSnapshot.frame = bounds
-        eraseSnapshot.isHidden = false
-        canvas.isHidden = true
-    }
-
-    /// Re-renders only `dirty` (page coordinates) of the snapshot with the strokes that remain.
-    func updateEraseSnapshot(kept: PKDrawing, dirty: CGRect) {
-        guard let base = eraseSnapshot.image else { return }
-        let r = dirty.insetBy(dx: -2, dy: -2).intersection(bounds).integral
-        guard !r.isNull, r.width > 0, r.height > 0 else { return }
-        var patch: UIImage?
-        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-            patch = kept.image(from: r, scale: snapshotScale)
-        }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = base.scale
-        format.opaque = false
-        eraseSnapshot.image = UIGraphicsImageRenderer(size: base.size, format: format).image { ctx in
-            base.draw(at: .zero)
-            ctx.cgContext.clear(r)
-            patch?.draw(in: r)
-        }
-    }
-
-    /// Ends erase feedback once the canvas holds the final drawing (next run loop, so PencilKit
-    /// has rendered it before the image disappears).
-    func endEraseSnapshot() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            guard let self else { return }
-            self.canvas.isHidden = false
-            self.eraseSnapshot.isHidden = true
-            self.eraseSnapshot.image = nil
-            self.showErasePreview(nil)
-        }
-    }
-
-    /// Shows `drawing` (strokes being erased) faded at their page position; nil hides the preview.
-    func showErasePreview(_ drawing: PKDrawing?) {
-        guard let drawing, !drawing.strokes.isEmpty else {
-            erasePreview.image = nil
-            erasePreview.isHidden = true
-            return
-        }
-        let rect = drawing.bounds.insetBy(dx: -2, dy: -2).intersection(bounds)
-        guard !rect.isNull, rect.width > 0, rect.height > 0 else { return }
-        let screen = window?.screen.scale ?? 2
-        let scale = min(screen * max(inkZoom, 1), 6)
-        var image: UIImage?
-        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-            image = drawing.image(from: rect, scale: scale)
-        }
-        erasePreview.image = image
-        erasePreview.frame = rect
-        erasePreview.isHidden = false
-        bringSubviewToFront(erasePreview)
-    }
-
     /// Let touches that hit nothing interactive fall through to the PDF view (scrolling).
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
-        if capturesTouches, hit === self || hit === canvas || hit?.isDescendant(of: canvas) == true { return self }
         return hit === self ? nil : hit
     }
 

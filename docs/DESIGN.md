@@ -12,7 +12,7 @@ FlowPen is a sibling of Waypoint (same studio): warm paper, ink-black type, cris
 - **Grounded, not floating.** Solid surfaces only — no `Material`/blur anywhere. Floating chrome (toolbar, chips tray, card, page pill) is a solid surface + 1 pt rule + a calm, short shadow. Tight radii (6–16), not pills and blobs.
 - **One colour: Cobalt = AI.** The UI accent is Ink (dark mode: Stone). The only saturated colour in the chrome is **Cobalt `#2F3FD0`**, and it means "AI" — selection outline, AI tools, AI stamp, default chip, AI answer accents. Never used for non‑AI UI. Notebook covers are the only other colour, and they are muted book-cloth tones.
 - **No gradients.** Not in the icon, wordmark, tiles, chips, borders or buttons. The single exception: an optional 2-stop shimmer (`ai → aiShimmer`) on the AI lasso stroke **while it is being drawn** (section 8).
-- **Editorial typography.** New York (`.serif`) for display titles, sheet titles and answer titles; SF Pro for reading and UI; SF Mono, uppercase, tracked, for eyebrows, stamps, tags and numbers.
+- **Editorial typography.** Fraunces 72pt Soft (bundled brand face) for display titles, sheet titles and answer titles; SF Pro for reading and UI; SF Mono, uppercase, tracked, for eyebrows, stamps, tags and numbers.
 - **Motion is brief and damped.** Short springs, no bounce on content, minimal lift on tool selection.
 - **Dark mode** keeps the quality of v1: neutral graphite (no blue cast), rules at `#323236`, paper-white text, Cobalt lifted to `#5E6CF2` fills / `#8F9BFF` line-work. The PDF page stays paper (dimmed), never inverted.
 
@@ -78,11 +78,14 @@ Cover glyph: `TileColor.onFill` (`#F5F1E8`), SF Symbol `.font(.system(size: 34, 
 
 ## 2. Typography
 
+**Brand / heading face: Fraunces 72pt Soft SemiBold** (SIL OFL 1.1, bundled as `App/Resources/Fonts/Fraunces72ptSoft-SemiBold.ttf` + `OFL.txt`, registered via `UIAppFonts`; PostScript name `Fraunces72ptSoft-SemiBold`). Why: a "wonky" old-style serif with soft, ink-trap-like terminals — it reads as a printed study book rather than a generic system serif, has strong character at display sizes, holds up at 19 pt, covers Turkish (ı ş ğ İ), and contrasts cleanly with SF Pro. One static file, one weight: headings only, never body text. Use via `Theme.Font.brand(size, relativeTo:)`.
+
 | Token | Font | Size / weight | Use |
 |---|---|---|---|
-| `display` | New York (`.serif`) | 34 semibold (library title renders 44 via `.font(.system(size: 44, weight: .semibold, design: .serif))`, tracking −1) | Library title "Kütüphane"/"Library" |
-| `title` | New York | 22 semibold | Sheet titles, section headers ("Tüm defterler") |
-| `serifHeadline` | New York | 19 semibold | Answer title ("Adım adım"), empty-state title |
+| `largeTitle` | Fraunces | 44, tracking −0.6 | Library title "Kütüphane"/"Library" |
+| `display` | Fraunces | 34 | Large titles elsewhere, empty states on large canvases |
+| `title` | Fraunces | 22 | Sheet titles, section headers ("Tüm defterler") |
+| `serifHeadline` | Fraunces | 19 | Answer title ("Adım adım"), empty-state title |
 | `headline` | SF Pro | 17 semibold | Notebook title in editor top bar |
 | `body` | SF Pro | 17 regular | AI answer body (line spacing 4) |
 | `callout` | SF Pro | 15 regular | Lists, settings rows |
@@ -95,7 +98,7 @@ Cover glyph: `TileColor.onFill` (`#F5F1E8`), SF Symbol `.font(.system(size: 34, 
 | `mono` | SF Mono | 15 regular | Code / inline formula fallback |
 | `number` | SF Mono | 14 medium | Page indicator "47 / 240", quota, counts |
 
-All support Dynamic Type via `relativeTo:`; cap with `.dynamicTypeSize(...DynamicTypeSize.xxxLarge)` on chrome (toolbar, pill, chips, stamps).
+All support Dynamic Type (Fraunces tokens via `relativeTo:`); cap with `.dynamicTypeSize(...DynamicTypeSize.xxxLarge)` on chrome (toolbar, pill, chips, stamps). Never synthesize bold/italic on Fraunces. Mockups made before this change show New York-style headings; the token sizes are unchanged.
 
 ## 3. Spacing, radii, lines, elevation
 

@@ -136,7 +136,7 @@ final class ThumbnailLoader: @unchecked Sendable {
         return (page.rotation % 180 != 0) ? CGSize(width: b.height, height: b.width) : b
     }
 
-    func thumbnail(for page: PDFPage, id: UUID, inkURL: URL, width: CGFloat) async -> UIImage? {
+    func thumbnail(for page: PDFPage, id: UUID, inkFolder: URL, width: CGFloat) async -> UIImage? {
         if let c = cached(id) { return c }
         let cache = self.cache
         let op = BlockOperation()
@@ -150,17 +150,14 @@ final class ThumbnailLoader: @unchecked Sendable {
                     let size = CGSize(width: width, height: width * box.height / box.width)
                     var result = page.thumbnail(of: size, for: .cropBox)
                     guard !op.isCancelled else { once.resume(nil); return }
-                    if let data = try? Data(contentsOf: inkURL),
-                       let drawing = try? PKDrawing(data: data), !drawing.strokes.isEmpty {
+                    if let drawing = InkStore.readOnly(folder: inkFolder, id: id), !drawing.isEmpty {
                         let base = result
-                        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-                            let scale = base.size.width / box.width
-                            let inkImage = drawing.image(from: CGRect(origin: .zero, size: box),
-                                                         scale: scale * max(base.scale, 1))
-                            result = UIGraphicsImageRenderer(size: base.size).image { _ in
-                                base.draw(at: .zero)
-                                inkImage.draw(in: CGRect(origin: .zero, size: base.size))
-                            }
+                        let format = UIGraphicsImageRendererFormat()
+                        format.scale = base.scale
+                        result = UIGraphicsImageRenderer(size: base.size, format: format).image { ctx in
+                            base.draw(at: .zero)
+                            ctx.cgContext.scaleBy(x: base.size.width / box.width, y: base.size.height / box.height)
+                            InkRenderer.draw(drawing, in: ctx.cgContext)
                         }
                     }
                     let cost = Int(result.size.width * result.size.height * result.scale * result.scale * 4)
@@ -250,7 +247,7 @@ struct ThumbnailsPanel: View {
                               isCurrent: i == editor.currentIndex,
                               hasAI: editor.hasThreads(id),
                               loader: editor.thumbnails,
-                              inkURL: editor.ink.url(for: id))
+                              inkFolder: editor.ink.folder)
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("thumb-\(i + 1)")
@@ -265,7 +262,7 @@ struct ThumbnailCell: View {
     let isCurrent: Bool
     let hasAI: Bool
     let loader: ThumbnailLoader
-    let inkURL: URL
+    let inkFolder: URL
 
     @State private var image: UIImage?
 
@@ -300,7 +297,7 @@ struct ThumbnailCell: View {
         .task(id: pageID) {
             image = loader.cached(pageID)
             if image == nil {
-                image = await loader.thumbnail(for: page, id: pageID, inkURL: inkURL, width: 264)
+                image = await loader.thumbnail(for: page, id: pageID, inkFolder: inkFolder, width: 264)
             }
         }
     }
