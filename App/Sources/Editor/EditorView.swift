@@ -139,6 +139,7 @@ struct EditorView: View {
     }
 
     private func toggle(_ panel: EditorSidePanel) {
+        endEditing()
         withAnimation(Theme.Motion.smooth) { editor.toggleSidePanel(panel) }
     }
 
@@ -219,8 +220,11 @@ struct EditorView: View {
                 }
                 .accessibilityIdentifier("classicInkToggle")
                 Button {
+                    endEditing()
                     editor.activeSidePanel = nil
-                    showSettings = true
+                    // Present after the menu has finished dismissing, otherwise UIKit drops the
+                    // full-screen presentation ("presentation in progress").
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showSettings = true }
                 } label: {
                     Label { Text("Settings", tableName: "Editor") } icon: { Image(systemName: "gearshape") }
                 }
@@ -323,4 +327,12 @@ private struct BarIconStyle: ButtonStyle {
                     .frame(width: Theme.Size.toolHighlight, height: Theme.Size.toolHighlight)
             )
     }
+}
+
+
+/// Dismisses the keyboard from any text field (page jump, search…), so the next tap on a
+/// toolbar button acts immediately instead of only closing the keyboard.
+@MainActor
+func endEditing() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
 }

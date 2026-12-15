@@ -80,6 +80,7 @@ struct PagePill: View {
             return
         }
         focused = false
+        endEditing()
         withAnimation(Theme.Motion.smooth) { editing = false }
     }
 }
