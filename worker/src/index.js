@@ -35,7 +35,7 @@ const MODE_INSTRUCTIONS = {
   followup: "Answer the student's follow-up question in the context of the conversation so far.",
 };
 
-function systemPrompt(lang, mode, pageInfo) {
+function systemPrompt(lang, mode, pageInfo, followups) {
   const language = lang === "tr" ? "Turkish" : lang === "en" ? "English" : "the language the student writes in (default to the language of the document)";
   return [
     "You are FlowPen, a patient, precise study tutor inside an iPad PDF app.",
@@ -51,6 +51,10 @@ function systemPrompt(lang, mode, pageInfo) {
     "- If you are not confident in a final answer, say so explicitly instead of guessing.",
     "",
     `Task: ${MODE_INSTRUCTIONS[mode] || MODE_INSTRUCTIONS.custom}`,
+    followups
+      ? "\nAfter the answer, on its own lines, add exactly one fenced block with language `followups` containing a JSON array of 2-3 short, specific follow-up questions the student is likely to ask next about THIS answer (each under 60 characters, in the answer language). The app hides this block and shows them as suggestions. Example:\n```followups\n[\"Why does the sign change matter?\", \"Can you show the graph?\"]\n```"
+      : "",
+    "The student may send a photo of their own handwritten work or question as an image in a follow-up turn; read it like any other image of the page.",
   ].filter(Boolean).join("\n");
 }
 
@@ -121,7 +125,7 @@ export default {
       model,
       max_tokens: tier === "haiku" ? 4096 : 16000,
       stream: true,
-      system: systemPrompt(body.lang, mode, typeof body.pageInfo === "string" ? body.pageInfo.slice(0, 2000) : ""),
+      system: systemPrompt(body.lang, mode, typeof body.pageInfo === "string" ? body.pageInfo.slice(0, 2000) : "", body.followups === true),
       messages: body.messages,
       output_config: { effort },
     };
