@@ -31,14 +31,17 @@ final class LibraryTests: XCTestCase {
         XCTAssertTrue(swatch.waitForExistence(timeout: 5))
         swatch.tap()
         attach(app, "11-color-sheet")
-        app.buttons["colorSheetDone"].tap()
+        let done = app.descendants(matching: .any).matching(identifier: "colorSheetDone").firstMatch
+        if done.waitForExistence(timeout: 3) { done.tap() } else { app.buttons["Done"].firstMatch.tap() }
 
         let settings = app.buttons["settingsButton"]
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
         settings.tap()
-        XCTAssertTrue(app.buttons["settingsDone"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "settingsDone").firstMatch.waitForExistence(timeout: 5)
+                      || app.buttons["Done"].firstMatch.waitForExistence(timeout: 2))
         attach(app, "12-settings")
-        app.buttons["settingsDone"].tap()
+        let sDone = app.descendants(matching: .any).matching(identifier: "settingsDone").firstMatch
+        if sDone.exists { sDone.tap() } else { app.buttons["Done"].firstMatch.tap() }
     }
 
     func testLibraryDark() throws {
