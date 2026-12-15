@@ -29,7 +29,7 @@ permissions:
 jobs:
   build-test:
     runs-on: macos-26
-    timeout-minutes: 75
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v4
 
@@ -100,21 +100,8 @@ jobs:
             build-log.txt
           retention-days: 5
 
-  testflight:
-    needs: build-test
-    if: ${{ inputs.testflight || contains(github.event.head_commit.message, '[testflight]') }}
-    runs-on: macos-26
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Select Xcode
-        run: |
-          XC=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
-          [ -n "$XC" ] && sudo xcode-select -s "$XC"
-          xcodebuild -version
-
       - name: Install signing assets
+        if: ${{ success() && (inputs.testflight || contains(github.event.head_commit.message, '[testflight]')) }}
         env:
           P12: ${{ secrets.DIST_P12_BASE64 }}
           P12_PASS: ${{ secrets.DIST_P12_PASSWORD }}
@@ -140,6 +127,7 @@ jobs:
           echo "ASC_KEY_PATH=$HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8" >> $GITHUB_ENV
 
       - name: Generate project
+        if: ${{ success() && (inputs.testflight || contains(github.event.head_commit.message, '[testflight]')) }}
         env:
           FLOWPEN_APP_KEY: ${{ secrets.FLOWPEN_APP_KEY }}
         run: |
@@ -148,6 +136,7 @@ jobs:
           xcodegen generate
 
       - name: Archive
+        if: ${{ success() && (inputs.testflight || contains(github.event.head_commit.message, '[testflight]')) }}
         run: |
           set -o pipefail
           BUILD=$((100 + ${{ github.run_number }}))
@@ -160,6 +149,7 @@ jobs:
             2>&1 | tee archive-log.txt | grep -E "error:|\*\* ARCHIVE" | head -100
 
       - name: Export and upload
+        if: ${{ success() && (inputs.testflight || contains(github.event.head_commit.message, '[testflight]')) }}
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
