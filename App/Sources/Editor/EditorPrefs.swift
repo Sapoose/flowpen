@@ -130,6 +130,7 @@ struct NotebookExtras: Codable, Equatable {
     var bookmarks: Set<UUID> = []
     var paper: [UUID: PaperStyle] = [:]
 
+    @MainActor
     static func url(for notebookID: UUID) -> URL {
         LibraryStore.shared.folder(for: notebookID).appendingPathComponent("editor.json")
     }
