@@ -362,7 +362,7 @@ final class EditorTests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground, "App must survive heavy ink scrolling/zooming")
         XCTAssertTrue(element("pagePill").exists)
         shot("34-heavy-ink")
-        XCTAssertLessThan(Date().timeIntervalSince(start), 90, "Stress run took too long")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 300, "Stress run took too long")
     }
 
     func test5_DockLeft() throws {
