@@ -12,8 +12,9 @@ struct RootView: View {
             opened = notebook
         }
         .fullScreenCover(item: $opened) { notebook in
+            // No zoom transition: its swipe-down-to-dismiss gesture fights Pencil and lasso strokes.
             EditorView(notebook: notebook)
-                .zoomDestination(id: notebook.id, in: zoomNamespace)
+                .interactiveDismissDisabled(true)
         }
     }
 }
