@@ -6,8 +6,12 @@ final class EditorTests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
+        launchAndOpen(["-uitest"])
+    }
+
+    private func launchAndOpen(_ args: [String]) {
         app = XCUIApplication()
-        app.launchArguments = ["-uitest"]
+        app.launchArguments = args
         app.launch()
         let tile = element("notebookTile-Calculus Sample")
         XCTAssertTrue(tile.waitForExistence(timeout: 20), "Sample notebook tile missing")
@@ -146,13 +150,17 @@ final class EditorTests: XCTestCase {
         sleep(1)
         shot("24-jump")
 
-        // Thumbnails.
+        // Thumbnails: non-modal side panel; stays open after jumping.
         element("thumbnailsButton").tap()
         XCTAssertTrue(element("thumb-1").waitForExistence(timeout: 5))
         sleep(2)                            // let background thumbnails render
         shot("25-thumbnails")
         element("thumb-3").tap()
         XCTAssertTrue(waitForPill(prefix: "3 /"), "Expected page 3, got \(pillValue())")
+        XCTAssertTrue(element("thumb-1").exists || element("thumb-3").exists, "Panel should stay open")
+        element("thumbnailsButton").tap()   // same button closes it
+        sleep(1)
+        XCTAssertFalse(element("thumbnailsClose").exists, "Panel should close")
     }
 
     func test3_Search() throws {
@@ -201,6 +209,40 @@ final class EditorTests: XCTestCase {
         sleep(1)
         point(0.5, 0.52).press(forDuration: 1.0)
         XCTAssertTrue(element("space-remove").waitForExistence(timeout: 3), "Undo should restore the space")
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    func test6_ErasePreviewAndZoom() throws {
+        // Relaunch with the UI-test hook that keeps the stroke-eraser preview after lift.
+        app.terminate()
+        launchAndOpen(["-uitest", "-erasePreviewHold"])
+
+        stroke(from: (0.30, 0.40), to: (0.70, 0.42))
+        stroke(from: (0.30, 0.46), to: (0.70, 0.48))
+        stroke(from: (0.30, 0.52), to: (0.70, 0.54))
+        sleep(1)
+
+        // Whole-stroke eraser: touched strokes fade, removed only on the next touch/lift commit.
+        element("tool-eraser").tap()
+        element("tool-eraser").tap()        // options
+        if element("eraserMode").waitForExistence(timeout: 3) {
+            let strokeMode = app.buttons["Stroke"]
+            if strokeMode.exists { strokeMode.tap() }
+            dismissPopover()
+        }
+        stroke(from: (0.50, 0.36), to: (0.50, 0.50))
+        sleep(1)
+        shot("21b-erase-preview")
+
+        // Zoomed ink sharpness.
+        element("tool-pen").tap()
+        stroke(from: (0.35, 0.60), to: (0.60, 0.66))
+        stroke(from: (0.36, 0.66), to: (0.58, 0.60))
+        sleep(1)
+        element("tool-hand").tap()
+        canvas.pinch(withScale: 3, velocity: 2)
+        sleep(2)                            // let PDFKit + PencilKit re-render at the new scale
+        shot("29-ink-zoomed")
         XCTAssertEqual(app.state, .runningForeground)
     }
 

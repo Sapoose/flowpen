@@ -21,6 +21,8 @@ struct LibraryView: View {
     @State private var showImporter = false
     @State private var importError: String?
     @State private var importingCount = 0
+    @State private var showNewNotebook = false
+    @State private var newNotebookName = ""
     @State private var dropTargeted = false
 
     @State private var renaming: Notebook?
@@ -111,6 +113,11 @@ struct LibraryView: View {
             Button {
                 commitRename()
             } label: { L("Save") }
+        }
+        .alert(Text("New Notebook", tableName: "Library"), isPresented: $showNewNotebook) {
+            TextField(text: $newNotebookName) { L("Name") }
+            Button(role: .cancel) {} label: { L("Cancel") }
+            Button { createBlankNotebook() } label: { L("Create") }
         }
         .alert(Text("New Subject", tableName: "Library"), isPresented: $showNewFolder) {
             TextField(text: $newFolderName) { L("Subject name") }
@@ -341,10 +348,14 @@ struct LibraryView: View {
                     .minimumScaleFactor(0.6)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: Theme.Space.m)
-                Button { showImporter = true } label: {
-                    PrimaryCapsuleLabel(key: "Import PDF", systemImage: "plus")
+                Menu {
+                    Button { startNewNotebook() } label: { LLabel("New notebook", "square.and.pencil") }
+                        .accessibilityIdentifier("newNotebookItem")
+                    Button { showImporter = true } label: { LLabel("Import PDF", "square.and.arrow.down") }
+                        .accessibilityIdentifier("importPDFItem")
+                } label: {
+                    PrimaryCapsuleLabel(key: "New", systemImage: "plus")
                 }
-                .buttonStyle(TilePressStyle())
                 .accessibilityIdentifier("importButton")
             }
         }
@@ -536,11 +547,23 @@ struct LibraryView: View {
                     .foregroundStyle(Theme.Colors.textSecondary)
                     .multilineTextAlignment(.center)
             }
-            Button { showImporter = true } label: {
-                PrimaryCapsuleLabel(key: "Import PDF", systemImage: "plus")
+            HStack(spacing: Theme.Space.m) {
+                Button { startNewNotebook() } label: {
+                    PrimaryCapsuleLabel(key: "New notebook", systemImage: "square.and.pencil")
+                }
+                .buttonStyle(TilePressStyle())
+                .accessibilityIdentifier("emptyNewButton")
+                Button { showImporter = true } label: {
+                    L("Import PDF")
+                        .font(Theme.Font.subhead)
+                        .foregroundStyle(Theme.Colors.textPrimary)
+                        .padding(.horizontal, 16)
+                        .frame(height: 42)
+                        .hairline(radius: Theme.Radius.button)
+                }
+                .buttonStyle(TilePressStyle())
+                .accessibilityIdentifier("emptyImportButton")
             }
-            .buttonStyle(TilePressStyle())
-            .accessibilityIdentifier("emptyImportButton")
         }
         .frame(maxWidth: 360)
         .frame(maxWidth: .infinity)
@@ -598,6 +621,22 @@ struct LibraryView: View {
                 UINotificationFeedbackGenerator().notificationOccurred(.warning)
                 importError = failures.joined(separator: "\n")
             }
+        }
+    }
+
+    private func startNewNotebook() {
+        let date = Date().formatted(.dateTime.day().month(.abbreviated))
+        newNotebookName = String(localized: "Untitled", table: "Library") + " " + date
+        showNewNotebook = true
+    }
+
+    private func createBlankNotebook() {
+        do {
+            let nb = try store.createBlankNotebook(title: newNotebookName, folder: currentFolderName)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            onOpen(nb)
+        } catch {
+            importError = error.localizedDescription
         }
     }
 

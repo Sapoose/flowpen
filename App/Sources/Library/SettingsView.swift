@@ -5,6 +5,8 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject private var settings: AppSettings
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("appLanguageChoice") private var language = "system"
+    @State private var showRestart = false
 
     init() {
         _settings = ObservedObject(wrappedValue: AppSettings.shared)
@@ -54,6 +56,30 @@ struct SettingsView: View {
                     eyebrow("Toolbar")
                 }
 
+                Section {
+                    Picker(selection: $language) {
+                        L("System").tag("system")
+                        Text("Türkçe").tag("tr")
+                        Text("English").tag("en")
+                    } label: {
+                        L("Language")
+                    }
+                    .accessibilityIdentifier("languagePicker")
+                    .listRowBackground(Theme.Colors.surface)
+                } header: {
+                    eyebrow("Language")
+                } footer: {
+                    L("You can also change this in iOS Settings › FlowPen › Language.")
+                }
+                .onChange(of: language) { _, new in
+                    if new == "system" {
+                        UserDefaults.standard.removeObject(forKey: "AppleLanguages")
+                    } else {
+                        UserDefaults.standard.set([new], forKey: "AppleLanguages")
+                    }
+                    showRestart = true
+                }
+
                 AISettingsSection()
 
                 Section {
@@ -76,6 +102,9 @@ struct SettingsView: View {
         .background(Theme.Colors.bg)
         .presentationDetents([.large])
         .modifier(FormSizing())
+        .alert(Text("Restart FlowPen to apply", tableName: "Library"), isPresented: $showRestart) {
+            Button { showRestart = false } label: { L("OK") }
+        }
         .accessibilityIdentifier("settingsSheet")
     }
 

@@ -39,6 +39,10 @@ struct EditorView: View {
                     Spacer(minLength: 0)
                 }
 
+                if showThumbnails {
+                    thumbnailsPanel
+                }
+
                 toolbar(size: geo.size)
 
                 PagePill(current: editor.currentIndex + 1,
@@ -50,6 +54,7 @@ struct EditorView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 .padding(20)
+                .padding(.trailing, showThumbnails && settings.toolbarDock == .left ? ThumbnailsPanel.width : 0)
                 .opacity(ai.chipsVisible ? 0 : 1)
                 .allowsHitTesting(!ai.chipsVisible)
                 .animation(Theme.Motion.fade, value: ai.chipsVisible)
@@ -78,11 +83,6 @@ struct EditorView: View {
         .background(Theme.Colors.canvas.ignoresSafeArea())
         .onChange(of: settings.toolbarDockRaw) { editor.applyTopInset() }
         .onDisappear { editor.saveAll(); ai.teardown() }
-        .sheet(isPresented: $showThumbnails) {
-            ThumbnailsSheet(editor: editor) { index in
-                DispatchQueue.main.async { editor.goToPage(index) }
-            }
-        }
         .sheet(isPresented: $showSettings) {
             SettingsView()
         }
@@ -105,6 +105,23 @@ struct EditorView: View {
         }
     }
 
+    // MARK: Thumbnails side panel (non-modal; overlays the canvas edge)
+
+    private var thumbnailsPanel: some View {
+        let trailing = settings.toolbarDock == .left     // keep clear of a left-docked toolbar
+        return ThumbnailsPanel(editor: editor) {
+            withAnimation(Theme.Motion.smooth) { showThumbnails = false }
+        }
+        .overlay(alignment: trailing ? .leading : .trailing) {
+            Rectangle().fill(Theme.Colors.rule).frame(width: Theme.Line.rule)
+        }
+        .elevation(.mid)
+        .padding(.top, Theme.Size.topBarHeight)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: trailing ? .trailing : .leading)
+        .ignoresSafeArea(edges: .bottom)
+        .transition(.move(edge: trailing ? .trailing : .leading).combined(with: .opacity))
+    }
+
     // MARK: Toolbar placement
 
     @ViewBuilder
@@ -115,7 +132,7 @@ struct EditorView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity,
                    alignment: dock == .top ? .top : (dock == .left ? .leading : .trailing))
             .padding(.top, dock == .top ? Theme.Size.topBarHeight + 12 : 0)
-            .padding(.leading, dock == .left ? 12 : 0)
+            .padding(.leading, dock == .left ? 12 : (dock == .top && showThumbnails ? ThumbnailsPanel.width : 0))
             .padding(.trailing, dock == .right ? 12 : 0)
             .animation(Theme.Motion.smooth, value: dock)
     }
@@ -151,7 +168,7 @@ struct EditorView: View {
             BarIconButton(symbol: "square.grid.2x2", id: "thumbnailsButton",
                           label: Text("Pages", tableName: "Editor")) {
                 editor.saveAllInk()
-                showThumbnails = true
+                withAnimation(Theme.Motion.smooth) { showThumbnails.toggle() }
             }
 
             BarIconButton(symbol: "bubble.left.and.text.bubble.right", id: "aiHistoryButton",

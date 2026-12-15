@@ -21,7 +21,8 @@ enum AIRequestBuilder {
     /// then crops, outlines and JPEG-encodes off the main thread. `provider` is borrowed only for the
     /// synchronous render calls, so a closed notebook is not kept alive by a pending request.
     @MainActor
-    static func makeImages(provider: AIPageProvider?, pageID: UUID, region: CGRect, isFullPage: Bool) async -> AIImages? {
+    static func makeImages(provider: AIPageProvider?, pageID: UUID, region: CGRect, isFullPage: Bool,
+                           outline: [CGPoint]? = nil) async -> AIImages? {
         guard let provider, let size = provider.pageSize(of: pageID), size.width > 0, size.height > 0 else { return nil }
         let longest = max(size.width, size.height)
         let pixelCap = (maxRenderPixels / max(1, size.width * size.height)).squareRoot()
@@ -58,9 +59,10 @@ enum AIRequestBuilder {
                             width: cropRect.width * sourceScale, height: cropRect.height * sourceScale).integral
             guard let cropped = cropSource.cropping(to: px),
                   let cropData = jpeg(downscaled(cropped, maxSide: maxSide)) else { return nil }
-            let outlined = outline(pageImage, region: region.applying(
-                CGAffineTransform(scaleX: CGFloat(pageImage.width) / size.width,
-                                  y: CGFloat(pageImage.height) / size.height)))
+            let toPixels = CGAffineTransform(scaleX: CGFloat(pageImage.width) / size.width,
+                                             y: CGFloat(pageImage.height) / size.height)
+            let outlined = Self.outline(pageImage, region: region.applying(toPixels),
+                                        freehand: outline?.map { $0.applying(toPixels) })
             return AIImages(crop: cropData, page: outlined.flatMap { jpeg($0) })
         }.value
     }
@@ -98,8 +100,9 @@ enum AIRequestBuilder {
         return img.cgImage ?? image
     }
 
-    /// Draws a thick violet rounded rect around `region` (pixel coordinates of `image`).
-    static func outline(_ image: CGImage, region: CGRect) -> CGImage? {
+    /// Marks what the student circled on the full page (pixel coordinates of `image`): the exact
+    /// freehand loop when known (plus a faint box for the crop that was sent), else a rounded rect.
+    static func outline(_ image: CGImage, region: CGRect, freehand: [CGPoint]? = nil) -> CGImage? {
         let size = CGSize(width: image.width, height: image.height)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -107,6 +110,26 @@ enum AIRequestBuilder {
         let line = max(4, max(size.width, size.height) * 0.006)
         let img = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
             UIImage(cgImage: image).draw(in: CGRect(origin: .zero, size: size))
+            let violet = UIColor(red: 0x8B / 255, green: 0x5C / 255, blue: 0xF6 / 255, alpha: 1)
+            if let pts = freehand, pts.count >= 3 {
+                let box = UIBezierPath(rect: region)
+                violet.withAlphaComponent(0.35).setStroke()
+                box.lineWidth = max(1, line / 3)
+                box.stroke()
+                // Thin, semi-transparent loop with almost no fill, so a word it crosses stays legible.
+                let loop = UIBezierPath()
+                loop.move(to: pts[0])
+                for p in pts.dropFirst() { loop.addLine(to: p) }
+                loop.close()
+                loop.lineJoin = .round
+                loop.lineCapStyle = .round
+                violet.withAlphaComponent(0.05).setFill()
+                loop.fill()
+                violet.withAlphaComponent(0.45).setStroke()
+                loop.lineWidth = max(2, min(3, size.width / 600))
+                loop.stroke()
+                return
+            }
             let r = region.insetBy(dx: -line * 1.5, dy: -line * 1.5)
             let path = UIBezierPath(roundedRect: r, cornerRadius: line * 3)
             UIColor(red: 0x8B / 255, green: 0x5C / 255, blue: 0xF6 / 255, alpha: 0.12).setFill()

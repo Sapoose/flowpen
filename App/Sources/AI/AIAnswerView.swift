@@ -99,25 +99,22 @@ struct AIAnswerContainer: View {
                                    }
                                })
             .frame(width: size.width, height: h)
-            .background(
-                UnevenRoundedRectangle(topLeadingRadius: Theme.Radius.sheet, topTrailingRadius: Theme.Radius.sheet,
-                                       style: .continuous)
-                    .fill(Theme.Colors.surface)
-                    .ignoresSafeArea(edges: .bottom)
-            )
-            .overlay(
-                UnevenRoundedRectangle(topLeadingRadius: Theme.Radius.sheet, topTrailingRadius: Theme.Radius.sheet,
-                                       style: .continuous)
-                    .stroke(Theme.Colors.rule, lineWidth: AIStyle.hairline)
-                    .allowsHitTesting(false)
-            )
             .clipShape(UnevenRoundedRectangle(topLeadingRadius: Theme.Radius.sheet,
                                               topTrailingRadius: Theme.Radius.sheet, style: .continuous))
+            // Static background that runs under the home indicator; the content (and the input
+            // field) stays inside the safe area.
             .background(
-                UnevenRoundedRectangle(topLeadingRadius: Theme.Radius.sheet, topTrailingRadius: Theme.Radius.sheet,
-                                       style: .continuous)
-                    .fill(Theme.Colors.surface)
-                    .elevation(.mid)
+                ZStack {
+                    UnevenRoundedRectangle(topLeadingRadius: Theme.Radius.sheet, topTrailingRadius: Theme.Radius.sheet,
+                                           style: .continuous)
+                        .fill(Theme.Colors.surface)
+                        .elevation(.mid)
+                    UnevenRoundedRectangle(topLeadingRadius: Theme.Radius.sheet, topTrailingRadius: Theme.Radius.sheet,
+                                           style: .continuous)
+                        .stroke(Theme.Colors.rule, lineWidth: AIStyle.hairline)
+                }
+                .ignoresSafeArea(.container, edges: .bottom)
+                .allowsHitTesting(false)
             )
             .offset(y: size.height - h)
             .transition(.move(edge: .bottom))
@@ -176,15 +173,23 @@ struct AIAnswerContainer: View {
                                    }
                                })
             .frame(width: cardWidth)
-            .background(Theme.Colors.surface)
             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
                 .strokeBorder(Theme.Colors.rule, lineWidth: AIStyle.hairline)
                 .allowsHitTesting(false))
             // Shadow on a static shape behind the card, not on the (changing) content.
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
-                .fill(Theme.Colors.surface)
-                .elevation(.high))
+            // Lightly translucent card: material + surface @ 88%, one static background layer
+            // (with the shadow) that is not re-rendered per token.
+            .background(
+                ZStack {
+                    RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                    RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
+                        .fill(Theme.Colors.surface.opacity(0.88))
+                }
+                .compositingGroup()
+                .elevation(.high)
+            )
             .background(GeometryReader { g in
                 Color.clear.onAppear { cardHeight = g.size.height }
                     .onChange(of: g.size.height) { cardHeight = $0 }

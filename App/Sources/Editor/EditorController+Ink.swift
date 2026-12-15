@@ -60,29 +60,31 @@ extension EditorController {
 
     // MARK: Whole-stroke eraser with preview
 
+    /// `-uitest -erasePreviewHold`: keep the erase preview after lift so a test can screenshot it.
+    var holdsErasePreview: Bool {
+        TestMode.isUITest && ProcessInfo.processInfo.arguments.contains("-erasePreviewHold")
+    }
+
     @objc func handleStrokeErase(_ g: UIGestureRecognizer) {
         guard let o = g.view as? PageOverlayView else { return }
-        let c = o.canvas
-        let p = g.location(in: o)
+        let p = g.location(in: o)                        // overlay = page coordinates
         switch g.state {
         case .began:
+            commitHeldErase()
             guard o.isLoaded else { return }
-            eraseSession = StrokeEraseSession(pageID: o.pageID, original: c.drawing, last: p)
-            eraseHit(from: p, to: p, canvas: c)
+            eraseSession = StrokeEraseSession(pageID: o.pageID, original: o.canvas.drawing, last: p)
+            eraseHit(from: p, to: p, overlay: o)
         case .changed:
             guard let s = eraseSession, s.pageID == o.pageID else { return }
-            eraseHit(from: s.last, to: p, canvas: c)
+            eraseHit(from: s.last, to: p, overlay: o)
             eraseSession?.last = p
         case .ended:
             guard let s = eraseSession, s.pageID == o.pageID else { return }
             eraseSession = nil
-            if s.hits.isEmpty {
-                setDrawingSilently(c, s.original, markDirty: false)
+            if holdsErasePreview, !s.hits.isEmpty {
+                heldEraseSession = s
             } else {
-                let kept = s.original.strokes.enumerated().filter { !s.hits.contains($0.offset) }.map(\.element)
-                let final = PKDrawing(strokes: kept)
-                setDrawingSilently(c, final)
-                registerSnapshotUndo(c, restore: s.original, redo: final)
+                finishErase(s, overlay: o)
             }
             strokeDidEnd()                                  // auto-return-to-pen after double-tap
         default:
@@ -90,27 +92,48 @@ extension EditorController {
         }
     }
 
+    /// Commits the strokes removed by a session as one undo step.
+    private func finishErase(_ s: StrokeEraseSession, overlay o: PageOverlayView) {
+        if !s.hits.isEmpty {
+            let final = Self.drawing(s.original, removing: s.hits)
+            setDrawingSilently(o.canvas, final)
+            registerSnapshotUndo(o.canvas, restore: s.original, redo: final)
+        }
+        o.endEraseSnapshot()
+    }
+
+    func commitHeldErase() {
+        guard let s = heldEraseSession else { return }
+        heldEraseSession = nil
+        if let o = overlays[s.pageID] { finishErase(s, overlay: o) }
+    }
+
     func cancelEraseSession() {
         guard let s = eraseSession else { return }
         eraseSession = nil
-        if let o = overlays[s.pageID] { setDrawingSilently(o.canvas, s.original, markDirty: false) }
+        overlays[s.pageID]?.endEraseSnapshot()     // canvas still holds the untouched drawing
     }
 
-    private func eraseHit(from a: CGPoint, to b: CGPoint, canvas c: InkCanvasView) {
+    private static func drawing(_ d: PKDrawing, removing hits: Set<Int>) -> PKDrawing {
+        PKDrawing(strokes: d.strokes.enumerated().filter { !hits.contains($0.offset) }.map(\.element))
+    }
+
+    /// Instant feedback per touch move: hit strokes vanish from the snapshot image of the page
+    /// and reappear above it at 30% opacity; they are removed for real on lift.
+    /// No PencilKit work happens during the drag.
+    private func eraseHit(from a: CGPoint, to b: CGPoint, overlay o: PageOverlayView) {
         guard var s = eraseSession else { return }
+        if s.hits.isEmpty && o.eraseSnapshot.isHidden { o.beginEraseSnapshot(s.original) }
         let tolerance = 6 / max(pdfView.scaleFactor, 0.1)        // ~6 pt on screen at any zoom
         let new = InkGeometry.hitStrokes(in: s.original, from: a, to: b, tolerance: tolerance, excluding: s.hits)
         guard !new.isEmpty else { return }
         s.hits.formUnion(new)
         eraseSession = s
-        var strokes = s.original.strokes
-        for i in s.hits where i < strokes.count {
-            var st = strokes[i]
-            let color = st.ink.color
-            st.ink = PKInk(st.ink.inkType, color: color.withAlphaComponent(color.cgColor.alpha * 0.3))
-            strokes[i] = st
-        }
-        setDrawingSilently(c, PKDrawing(strokes: strokes), markDirty: false)
+        var dirty = CGRect.null
+        for i in new where i < s.original.strokes.count { dirty = dirty.union(s.original.strokes[i].renderBounds) }
+        o.updateEraseSnapshot(kept: Self.drawing(s.original, removing: s.hits), dirty: dirty)
+        let hitStrokes = s.hits.sorted().compactMap { $0 < s.original.strokes.count ? s.original.strokes[$0] : nil }
+        o.showErasePreview(PKDrawing(strokes: hitStrokes))
     }
 }
 

@@ -83,6 +83,9 @@ struct AIThread: Identifiable, Codable, Hashable {
     var cropFile: String?
     /// File name of the full-page JPEG (with the region outlined) sent with the first turn.
     var pageFile: String?
+    /// Freehand AI-lasso outline in page overlay coordinates, flattened as x0, y0, x1, y1, …
+    /// Optional so threads.json files written before it existed still decode. nil for full-page questions.
+    var outline: [Double]?
 
     var title: String {
         messages.first(where: { $0.role == .user })?.text ?? ""

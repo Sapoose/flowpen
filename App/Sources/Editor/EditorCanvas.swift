@@ -140,6 +140,22 @@ final class PageOverlayView: UIView {
     var capturesTouches = false
     var onMarkerTap: ((UUID) -> Void)?
 
+    /// Ink render zoom `z` (zoom compensation): the canvas is laid out at page size × z with a
+    /// 1/z transform and its own zoomScale = z, so PDFKit's ×z transform cancels out and PencilKit
+    /// renders at native pixel density. Drawing coordinates stay in page points.
+    var inkZoom: CGFloat = 1 {
+        didSet { if abs(oldValue - inkZoom) > 0.001 { appliedInkLayout = .zero; setNeedsLayout() } }
+    }
+    private var appliedInkLayout: CGRect = .zero
+    private var appliedZoom: CGFloat = 0
+
+    /// Faded image of strokes being erased (whole-stroke eraser preview).
+    let erasePreview = UIImageView()
+    /// During a stroke-erase drag the canvas is hidden and this image shows the kept strokes
+    /// (UIKit image updates render immediately; PencilKit may defer re-rendering mid-gesture).
+    let eraseSnapshot = UIImageView()
+    private var snapshotScale: CGFloat = 2
+
     /// 1 / zoom, so markers keep a constant on-screen size.
     var markerScale: CGFloat = 1 {
         didSet { if abs(oldValue - markerScale) > 0.001 { setNeedsLayout() } }
@@ -172,6 +188,14 @@ final class PageOverlayView: UIView {
         canvas.layer.shouldRasterize = false
         layer.shouldRasterize = false
         addSubview(canvas)
+        erasePreview.isUserInteractionEnabled = false
+        erasePreview.alpha = 0.3
+        erasePreview.isHidden = true
+        erasePreview.accessibilityIdentifier = "erasePreview"
+        eraseSnapshot.isUserInteractionEnabled = false
+        eraseSnapshot.isHidden = true
+        addSubview(eraseSnapshot)
+        addSubview(erasePreview)
         strokeEraser.isEnabled = false
         strokeEraser.cancelsTouchesInView = true
         addGestureRecognizer(strokeEraser)
@@ -181,7 +205,7 @@ final class PageOverlayView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if canvas.frame != bounds { canvas.frame = bounds }
+        layoutCanvasForZoom()
         // 1 pt page edge at constant on-screen width (Theme v2: pages are outlined).
         layer.borderColor = UIColor(Theme.Colors.pageEdge).resolvedColor(with: traitCollection).cgColor
         layer.borderWidth = Theme.Line.rule * markerScale
@@ -189,10 +213,98 @@ final class PageOverlayView: UIView {
         layoutMarkers()
     }
 
+    private func layoutCanvasForZoom() {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let z = max(inkZoom, 0.25)
+        guard appliedInkLayout != bounds || abs(appliedZoom - z) > 0.001 else { return }
+        appliedInkLayout = bounds
+        appliedZoom = z
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        canvas.transform = .identity
+        canvas.frame = CGRect(x: 0, y: 0, width: bounds.width * z, height: bounds.height * z)
+        canvas.minimumZoomScale = z
+        canvas.maximumZoomScale = z
+        canvas.zoomScale = z
+        canvas.contentInset = .zero
+        canvas.contentOffset = .zero
+        canvas.transform = CGAffineTransform(scaleX: 1 / z, y: 1 / z)
+        canvas.center = CGPoint(x: bounds.midX, y: bounds.midY)
+    }
+
+    /// Starts erase feedback: hides the live canvas behind an image of the current ink.
+    func beginEraseSnapshot(_ drawing: PKDrawing) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let screen = window?.screen.scale ?? 2
+        let cap = sqrt(8_000_000 / (bounds.width * bounds.height))
+        snapshotScale = max(1, min(screen * min(max(inkZoom, 1), 2), cap))
+        var image: UIImage?
+        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+            image = drawing.image(from: bounds, scale: snapshotScale)
+        }
+        eraseSnapshot.image = image
+        eraseSnapshot.frame = bounds
+        eraseSnapshot.isHidden = false
+        canvas.isHidden = true
+    }
+
+    /// Re-renders only `dirty` (page coordinates) of the snapshot with the strokes that remain.
+    func updateEraseSnapshot(kept: PKDrawing, dirty: CGRect) {
+        guard let base = eraseSnapshot.image else { return }
+        let r = dirty.insetBy(dx: -2, dy: -2).intersection(bounds).integral
+        guard !r.isNull, r.width > 0, r.height > 0 else { return }
+        var patch: UIImage?
+        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+            patch = kept.image(from: r, scale: snapshotScale)
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = base.scale
+        format.opaque = false
+        eraseSnapshot.image = UIGraphicsImageRenderer(size: base.size, format: format).image { ctx in
+            base.draw(at: .zero)
+            ctx.cgContext.clear(r)
+            patch?.draw(in: r)
+        }
+    }
+
+    /// Ends erase feedback once the canvas holds the final drawing (next run loop, so PencilKit
+    /// has rendered it before the image disappears).
+    func endEraseSnapshot() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self else { return }
+            self.canvas.isHidden = false
+            self.eraseSnapshot.isHidden = true
+            self.eraseSnapshot.image = nil
+            self.showErasePreview(nil)
+        }
+    }
+
+    /// Shows `drawing` (strokes being erased) faded at their page position; nil hides the preview.
+    func showErasePreview(_ drawing: PKDrawing?) {
+        guard let drawing, !drawing.strokes.isEmpty else {
+            erasePreview.image = nil
+            erasePreview.isHidden = true
+            return
+        }
+        let rect = drawing.bounds.insetBy(dx: -2, dy: -2).intersection(bounds)
+        guard !rect.isNull, rect.width > 0, rect.height > 0 else { return }
+        let screen = window?.screen.scale ?? 2
+        let scale = min(screen * max(inkZoom, 1), 6)
+        var image: UIImage?
+        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+            image = drawing.image(from: rect, scale: scale)
+        }
+        erasePreview.image = image
+        erasePreview.frame = rect
+        erasePreview.isHidden = false
+        bringSubviewToFront(erasePreview)
+    }
+
     /// Let touches that hit nothing interactive fall through to the PDF view (scrolling).
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
-        if hit === self || hit === canvas, capturesTouches { return self }
+        if capturesTouches, hit === self || hit === canvas || hit?.isDescendant(of: canvas) == true { return self }
         return hit === self ? nil : hit
     }
 

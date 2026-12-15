@@ -240,34 +240,70 @@ struct AISelectionOutline: View {
                 let t = ctx.date.timeIntervalSinceReferenceDate
                 let thinking = controller.phase == .thinking
                 let breathe = thinking && !reduceMotion ? 0.55 + 0.45 * (0.5 + 0.5 * sin(t * 2 * .pi / 1.6)) : 1
-                let rect = r.insetBy(dx: -10, dy: -10)
-                // The page is paper in both modes, so the outline stays light-mode cobalt.
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Self.cobalt.opacity(0.045))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(Self.cobalt,
-                                    style: StrokeStyle(lineWidth: Theme.Line.aiOutline, dash: Theme.Line.aiDash,
-                                                       dashPhase: 0))
-                    )
-                    .overlay(alignment: .topLeading) {
-                        HStack(spacing: 3) {
-                            Image("FlowNib")
-                                .renderingMode(.template)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: 11, height: 11)
-                            Text(AIL.t("Selection"))
-                        }
-                        .aiStamp()
-                        .fixedSize()
-                        .offset(x: 8, y: -9)
-                    }
-                    .frame(width: rect.width, height: rect.height)
-                    .opacity(breathe)
-                    .offset(x: rect.minX, y: rect.minY)
+                if let loop = screenLoop(screenRegion: r) {
+                    freehand(loop: loop, box: r).opacity(breathe)
+                } else {
+                    rectOnly(r.insetBy(dx: -10, dy: -10)).opacity(breathe)
+                }
             }
         }
+    }
+
+    /// Maps the freehand outline (page coordinates) to screen using the region → screen mapping.
+    private func screenLoop(screenRegion r: CGRect) -> [CGPoint]? {
+        guard let pts = selection.outline, pts.count >= 3,
+              selection.region.width > 0, selection.region.height > 0 else { return nil }
+        let sx = r.width / selection.region.width, sy = r.height / selection.region.height
+        return pts.map { CGPoint(x: r.minX + ($0.x - selection.region.minX) * sx,
+                                 y: r.minY + ($0.y - selection.region.minY) * sy) }
+    }
+
+    private var stamp: some View {
+        HStack(spacing: 3) {
+            Image("FlowNib")
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 11, height: 11)
+            Text(AIL.t("Selection"))
+        }
+        .aiStamp()
+        .fixedSize()
+    }
+
+    /// The exact loop the student drew (main highlight) over the faint box that is actually sent.
+    private func freehand(loop: [CGPoint], box: CGRect) -> some View {
+        let path = Path { p in
+            p.move(to: loop[0])
+            for q in loop.dropFirst() { p.addLine(to: q) }
+            p.closeSubpath()
+        }
+        let bounds = path.boundingRect
+        return ZStack(alignment: .topLeading) {
+            // What is sent to the AI: the bounding rectangle, faint gray.
+            Rectangle()
+                .fill(Theme.Colors.textTertiary.opacity(0.08))
+                .overlay(Rectangle().strokeBorder(Theme.Colors.textTertiary.opacity(0.45), lineWidth: Theme.Line.rule))
+                .frame(width: box.width, height: box.height)
+                .offset(x: box.minX, y: box.minY)
+            // Thin and translucent so text under the loop stays readable.
+            path.fill(Self.cobalt.opacity(0.035))
+            path.stroke(Self.cobalt.opacity(0.55), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+            stamp.offset(x: bounds.minX + 8, y: bounds.minY - 9)
+        }
+    }
+
+    private func rectOnly(_ rect: CGRect) -> some View {
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(Self.cobalt.opacity(0.045))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(Self.cobalt,
+                            style: StrokeStyle(lineWidth: Theme.Line.aiOutline, dash: Theme.Line.aiDash))
+            )
+            .overlay(alignment: .topLeading) { stamp.offset(x: 8, y: -9) }
+            .frame(width: rect.width, height: rect.height)
+            .offset(x: rect.minX, y: rect.minY)
     }
 }
 

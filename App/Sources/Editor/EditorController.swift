@@ -121,6 +121,8 @@ final class EditorController: NSObject, ObservableObject {
     @Published var pendingSpaceRemoval: SpaceMenuRequest?
     /// Live whole-stroke eraser session.
     var eraseSession: StrokeEraseSession?
+    /// UI-test hook (`-uitest -erasePreviewHold`): preview kept after lift until the next touch.
+    var heldEraseSession: StrokeEraseSession?
     /// Extra top content inset so the first page starts below the top bar / top-docked toolbar.
     var useTopInset = true
 
@@ -510,7 +512,7 @@ final class EditorController: NSObject, ObservableObject {
         loadDrawing(into: o)
         refreshMarkers(on: o)
         applySpaceDecor(to: o)
-        applyCanvasScale(o)
+        o.inkZoom = fitInkZoom
         evictIfNeeded(keep: id)
         return o
     }
@@ -519,7 +521,7 @@ final class EditorController: NSObject, ObservableObject {
         guard let o = view as? PageOverlayView, overlays[o.pageID] === o else { return }
         displayed.insert(o.pageID)
         o.markerScale = 1 / max(pdfView.scaleFactor, 0.05)
-        applyCanvasScale(o)
+        if pdfView.scaleFactor > fitInkZoom * 1.05 { scheduleInkZoomUpdate() } else { o.inkZoom = fitInkZoom }
         if !o.isLoaded, o.loadToken?.isCancelled ?? true { loadDrawing(into: o) }
     }
 
@@ -529,8 +531,7 @@ final class EditorController: NSObject, ObservableObject {
         // Not loaded and nothing drawn yet: skip decoding. (Dirty ones keep loading so they can merge + save.)
         if !o.isLoaded, !dirty.contains(o.pageID) { o.loadToken?.cancel() }
         saveIfDirty(o.pageID)
-        let screen = container.window?.screen.scale ?? 2
-        Self.setContentScale(o.canvas, screen)
+        o.inkZoom = min(o.inkZoom, fitInkZoom)          // release the large backing store while offscreen
         evictIfNeeded()
     }
 
@@ -576,6 +577,8 @@ final class EditorController: NSObject, ObservableObject {
     }
 
     private func trimMemory() {
+        commitHeldErase()
+        for o in overlays.values { o.inkZoom = min(fitInkZoom, 1) }   // drop high-res backing stores
         saveAllInk()
         for id in overlayLRU where isEvictable(id, keep: nil) { dropOverlay(id) }
         overlayLRU.removeAll { overlays[$0] == nil }
@@ -617,8 +620,10 @@ final class EditorController: NSObject, ObservableObject {
         if canvas.isUserInteractionEnabled != drawing { canvas.isUserInteractionEnabled = drawing }
         let policy: PKCanvasViewDrawingPolicy = (TestMode.isUITest && drawing) ? .anyInput : .pencilOnly
         if canvas.drawingPolicy != policy { canvas.drawingPolicy = policy }
+        canvas.drawingGestureRecognizer.isEnabled = !strokeEraser
         o.capturesTouches = strokeEraser
         o.strokeEraser.isEnabled = strokeEraser
+        if !strokeEraser { o.showErasePreview(nil) }
         var types = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         if TestMode.isUITest { types.append(NSNumber(value: UITouch.TouchType.direct.rawValue)) }
         o.strokeEraser.allowedTouchTypes = types
@@ -628,7 +633,7 @@ final class EditorController: NSObject, ObservableObject {
 
     func applyTool() {
         let pk = tools.pkTool
-        if eraseSession != nil, !isStrokeEraserActive { cancelEraseSession() }
+        if !isStrokeEraserActive { commitHeldErase(); if eraseSession != nil { cancelEraseSession() } }
         for o in overlays.values { configure(o, tool: pk) }
         if tools.tool != .eraser { pendingAutoReturn = false }
         updateLassoView()
@@ -772,32 +777,52 @@ final class EditorController: NSObject, ObservableObject {
 
     private func scaleDidChange() {
         let s = 1 / max(pdfView.scaleFactor, 0.05)
-        for o in overlays.values { o.markerScale = s }
+        for o in overlays.values { o.markerScale = s }   // cheap layout only, no ink re-render
+        scheduleInkZoomUpdate()
+    }
+
+    /// Re-renders ink at the new zoom only after the pinch/zoom has settled (never per frame).
+    func scheduleInkZoomUpdate() {
         scaleTask?.cancel()
         scaleTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 200_000_000)
-            guard !Task.isCancelled, let self else { return }
-            for id in self.displayed { if let o = self.overlays[id] { self.applyCanvasScale(o) } }
+            while true {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled, let self else { return }
+                if let sv = self.scrollView, sv.isZooming || sv.isZoomBouncing { continue }
+                self.updateVisibleInkZoom()
+                return
+            }
         }
     }
 
-    /// Re-renders visible ink at the zoomed pixel density (bounded memory per canvas).
-    func applyCanvasScale(_ o: PageOverlayView) {
-        let screen = container.window?.screen.scale ?? 2
-        let zoom = max(pdfView.scaleFactor, 1)
-        let area = max(o.bounds.width * o.bounds.height, 1)
-        let budget: CGFloat = 12_000_000                  // ~48 MB of backing pixels max
-        let maxScale = max(screen, sqrt(budget / area))
-        let s = min(screen * zoom, maxScale)
-        if abs(o.canvas.contentScaleFactor - s) > 0.01 { Self.setContentScale(o.canvas, s) }
+    /// Fit-to-width scale: the resolution every cached / offscreen canvas falls back to.
+    var fitInkZoom: CGFloat { max(0.5, min(pdfView.scaleFactorForSizeToFit, 2)) }
+
+    /// High-res only for canvases on screen, within per-canvas (8 MP) and total (24 MP) budgets.
+    func updateVisibleInkZoom() {
+        let visible = overlays.values.filter { displayed.contains($0.pageID) }
+        let perCanvasBudget = min(8_000_000, 24_000_000 / CGFloat(max(visible.count, 1)))
+        for o in visible { applyCanvasScale(o, budget: perCanvasBudget) }
+        for o in overlays.values where !displayed.contains(o.pageID) {
+            if abs(o.inkZoom - fitInkZoom) > 0.01 { o.inkZoom = min(o.inkZoom, fitInkZoom) }
+        }
     }
 
-    /// PencilKit renders through internal subviews/layers; set the scale on the whole subtree.
-    static func setContentScale(_ view: UIView, _ scale: CGFloat) {
-        if abs(view.contentScaleFactor - scale) > 0.01 { view.contentScaleFactor = scale }
-        view.layer.shouldRasterize = false
-        for sub in view.subviews { setContentScale(sub, scale) }
+    /// Zoom compensation: ink renders at z = PDF display scale (fit-to-width × user zoom),
+    /// capped by `budget` backing pixels (beyond the cap a little softness is accepted).
+    func applyCanvasScale(_ o: PageOverlayView, budget: CGFloat = 8_000_000) {
+        let screen = container.window?.screen.scale ?? 2
+        let size = o.bounds.size.width > 0 ? o.bounds.size : displayedSizeForOverlay(o)
+        let area = max(size.width * size.height, 1)
+        let cap = sqrt(budget / (area * screen * screen))
+        let z = max(0.5, min(pdfView.scaleFactor, cap))
+        if abs(o.inkZoom - z) / max(o.inkZoom, 0.01) > 0.02 { o.inkZoom = z }
     }
+
+    private func displayedSizeForOverlay(_ o: PageOverlayView) -> CGSize {
+        page(for: o.pageID).map(displayedSize) ?? CGSize(width: 612, height: 792)
+    }
+
 
     // MARK: - Long press → insert space menu
 

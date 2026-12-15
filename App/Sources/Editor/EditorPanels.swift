@@ -177,45 +177,62 @@ final class ThumbnailLoader: @unchecked Sendable {
     }
 }
 
-struct ThumbnailsSheet: View {
+/// Non-modal side panel of page thumbnails (the user keeps writing while it is open).
+struct ThumbnailsPanel: View {
     @ObservedObject var editor: EditorController
-    let onSelect: (Int) -> Void
-    @Environment(\.dismiss) private var dismiss
+    let onClose: () -> Void
     @State private var jumpText = ""
 
+    static let width: CGFloat = 240
+
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text("Pages", tableName: "Editor")
+                    .font(Theme.Font.eyebrow)
+                    .textCase(.uppercase)
+                    .tracking(0.8)
+                    .foregroundStyle(Theme.Colors.textSecondary)
+                Spacer()
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                        .frame(width: 28, height: 28)
+                        .background(Theme.Colors.surfaceSunken, in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("thumbnailsClose")
+                .accessibilityLabel(Text("Close", tableName: "Editor"))
+            }
+            .padding(.leading, 14)
+            .padding(.trailing, 4)
+            .frame(height: 44)
+
+            jumpField
+            Hairline()
+
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 16)], spacing: 20) {
-                        ForEach(0..<editor.pages.count, id: \.self) { i in
-                            cell(i)
-                                .id(i)
+                    LazyVStack(spacing: 16) {
+                        ForEach(0..<editor.pageCount, id: \.self) { i in
+                            cell(i).id(i)
                         }
                     }
-                    .padding(16)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 14)
                 }
-                .background(Theme.Colors.bg)
                 .onAppear { proxy.scrollTo(editor.currentIndex, anchor: .center) }
-            }
-            .safeAreaInset(edge: .top, spacing: 0) { jumpField }
-            .navigationTitle(Text("Pages", tableName: "Editor"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Theme.Colors.textSecondary)
-                            .frame(width: 30, height: 30)
-                            .background(Theme.Colors.surfaceSunken, in: Circle())
-                    }
-                    .accessibilityIdentifier("thumbnailsClose")
-                    .accessibilityLabel(Text("Close", tableName: "Editor"))
+                .onChange(of: editor.currentIndex) {
+                    withAnimation(Theme.Motion.smooth) { proxy.scrollTo(editor.currentIndex, anchor: .center) }
                 }
             }
         }
-        .presentationDetents([.large])
+        .frame(width: Self.width)
+        .background(Theme.Colors.surface)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("thumbnailsSheet")
     }
 
@@ -228,16 +245,14 @@ struct ThumbnailsSheet: View {
                 .onSubmit(jump)
                 .accessibilityIdentifier("thumbnailsJumpField")
         }
-        .padding(.horizontal, 12)
-        .frame(height: 40)
+        .padding(.horizontal, 10)
+        .frame(height: 36)
         .background(Theme.Colors.surfaceSunken,
                     in: RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous)
             .strokeBorder(Theme.Colors.rule, lineWidth: Theme.Line.rule))
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Theme.Colors.bg)
-        .ruleBelow()
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
     }
 
     private func jump() {
@@ -245,18 +260,14 @@ struct ThumbnailsSheet: View {
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
             return
         }
-        select(n - 1)
-    }
-
-    private func select(_ i: Int) {
-        dismiss()
-        onSelect(i)
+        jumpText = ""
+        editor.goToPage(n - 1)
     }
 
     @ViewBuilder
     private func cell(_ i: Int) -> some View {
         if i < editor.pages.count, let id = editor.pageID(for: editor.pages[i]) {
-            Button { select(i) } label: {
+            Button { editor.goToPage(i) } label: {
                 ThumbnailCell(page: editor.pages[i], pageID: id, number: i + 1,
                               isCurrent: i == editor.currentIndex,
                               hasAI: editor.hasThreads(id),

@@ -5,6 +5,7 @@ struct AISettingsSection: View {
     @ObservedObject private var settings = AppSettings.shared
     @State private var quota: AIQuota?
     @State private var quotaFailed = false
+    @AppStorage(AIAnswerLanguage.storageKey) private var answerLanguage = AIAnswerLanguage.auto.rawValue
 
     init() {}
 
@@ -40,6 +41,16 @@ struct AISettingsSection: View {
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("aiAnswerModePicker")
+
+            Picker(selection: $answerLanguage) {
+                ForEach(AIAnswerLanguage.allCases) { l in
+                    Text(l.label).tag(l.rawValue)
+                }
+            } label: {
+                Label(AIL.t("Answer language"), systemImage: "character.bubble")
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("aiAnswerLanguagePicker")
 
             Toggle(isOn: $settings.speakAnswers) {
                 Label(AIL.t("Speak answers"), systemImage: "speaker.wave.2")

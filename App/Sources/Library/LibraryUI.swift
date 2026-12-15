@@ -157,6 +157,7 @@ struct PageCover: View {
     var showsBadge = true
 
     @State private var page: UIImage?
+    @State private var isBlank = false
 
     private let paper = Color(hex: 0xFFFEFA)
 
@@ -168,7 +169,30 @@ struct PageCover: View {
             let spine = max(8, geo.size.width * 0.056)
             ZStack(alignment: .topLeading) {
                 paper
-                if let page {
+                if isBlank {
+                    Canvas { ctx, size in
+                        let step = max(10, size.width * 0.075)
+                        var y = step
+                        while y < size.height {
+                            var x = step * 1.6
+                            while x < size.width {
+                                ctx.fill(Path(ellipseIn: CGRect(x: x - 0.9, y: y - 0.9, width: 1.8, height: 1.8)),
+                                         with: .color(Color(hex: 0x8C857A, alpha: 0.4)))
+                                x += step
+                            }
+                            y += step
+                        }
+                    }
+                    Text(notebook.title)
+                        .font(.system(size: geo.size.width * 0.095, weight: .semibold, design: .serif))
+                        .foregroundStyle(Color(hex: 0x1B1915))
+                        .lineLimit(3)
+                        .multilineTextAlignment(.leading)
+                        .padding(.leading, spine + 10)
+                        .padding(.trailing, 10)
+                        .padding(.top, 14)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                } else if let page {
                     Image(uiImage: page)
                         .resizable()
                         .scaledToFill()
@@ -212,8 +236,12 @@ struct PageCover: View {
         .aspectRatio(3.0 / 4.0, contentMode: .fit)
         .elevation(.low)
         .task(id: notebook.id) {
-            if let hit = CoverCache.cached(notebook.id) { page = hit; return }
             let store = LibraryStore.shared
+            if FileManager.default.fileExists(atPath: store.folder(for: notebook.id).appendingPathComponent("blank.marker").path) {
+                isBlank = true
+                return
+            }
+            if let hit = CoverCache.cached(notebook.id) { page = hit; return }
             let img = await CoverCache.load(id: notebook.id,
                                             coverURL: store.coverURL(for: notebook.id),
                                             pdfURL: store.pdfURL(for: notebook.id))

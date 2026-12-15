@@ -88,6 +88,39 @@ final class LibraryStore: ObservableObject {
         return register(id: id, url: url, title: title, folder: folder, pageCount: count)
     }
 
+    /// Creates a notebook with one blank A4 portrait page (595 x 842). Cheap enough for the main thread.
+    @discardableResult
+    func createBlankNotebook(title: String, folder: String? = nil) throws -> Notebook {
+        let id = UUID()
+        let dir = self.folder(for: id)
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: inkFolder(for: id), withIntermediateDirectories: true)
+            try fm.createDirectory(at: aiFolder(for: id), withIntermediateDirectories: true)
+
+            let bounds = CGRect(x: 0, y: 0, width: 595, height: 842)
+            let pdf = UIGraphicsPDFRenderer(bounds: bounds).pdfData { ctx in
+                ctx.beginPage()
+                UIColor.white.setFill()
+                UIRectFill(bounds)
+            }
+            try pdf.write(to: pdfURL(for: id), options: .atomic)
+
+            let meta = NotebookMeta(pages: [PageRef(id: UUID(), kind: .blank(width: 595, height: 842))], lastPageID: nil)
+            let data = try JSONEncoder.flowpen.encode(meta)
+            try data.write(to: metaURL(for: id).appendingPathExtension("bak"), options: .atomic)
+            try data.write(to: metaURL(for: id), options: .atomic)
+            // Marker: the library draws an intentional dot-grid tile instead of a page thumbnail.
+            try Data().write(to: dir.appendingPathComponent("blank.marker"), options: .atomic)
+        } catch {
+            try? fm.removeItem(at: dir)
+            throw error
+        }
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return register(id: id, url: pdfURL(for: id), title: name.isEmpty ? "Untitled" : name,
+                        folder: folder, pageCount: 1)
+    }
+
     private func register(id: UUID, url: URL, title: String?, folder: String?, pageCount: Int) -> Notebook {
         let colors = Theme.TileColor.allCases
         let name = title ?? url.deletingPathExtension().lastPathComponent

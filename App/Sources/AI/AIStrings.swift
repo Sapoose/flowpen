@@ -6,10 +6,32 @@ enum AIL {
         String(localized: key, table: "AI")
     }
 
-    /// "tr" when the device's preferred language is Turkish, else "en". Used for the API and TTS.
+    /// "tr" or "en": the user's "Answer language" choice, or (auto) the app's current UI language,
+    /// which follows the per-app language setting. Used for the API `lang`, TTS and dictation.
     static var answerLanguage: String {
-        let first = Locale.preferredLanguages.first?.lowercased() ?? "en"
-        return first.hasPrefix("tr") ? "tr" : "en"
+        let choice = AIAnswerLanguage(rawValue: UserDefaults.standard.string(forKey: AIAnswerLanguage.storageKey) ?? "") ?? .auto
+        switch choice {
+        case .tr: return "tr"
+        case .en: return "en"
+        case .auto:
+            let ui = Bundle.main.preferredLocalizations.first?.lowercased() ?? "en"
+            return ui.hasPrefix("tr") ? "tr" : "en"
+        }
+    }
+}
+
+/// Stored answer-language preference (UserDefaults "aiAnswerLanguage").
+enum AIAnswerLanguage: String, CaseIterable, Identifiable {
+    case auto, tr, en
+    static let storageKey = "aiAnswerLanguage"
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .auto: return AIL.t("Same as app")
+        case .tr: return "Türkçe"
+        case .en: return "English"
+        }
     }
 }
 

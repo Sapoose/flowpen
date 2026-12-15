@@ -41,6 +41,9 @@ protocol AIPageProvider: AnyObject {
 protocol AISelectionHandling: AnyObject {
     /// User finished an AI lasso on a page. Shows the quick-action chips.
     func didSelect(pageID: UUID, region: CGRect)
+    /// Same, with the freehand lasso outline (closed path, page overlay coordinates) so the
+    /// AI layer can show the exact shape the user drew; `region` stays the rectangle sent to the AI.
+    func didSelect(pageID: UUID, region: CGRect, outline: CGPath?)
     /// User tapped the AI "whole page" button.
     func didRequestFullPage(pageID: UUID)
     /// Threads anchored on a page, for drawing margin markers.

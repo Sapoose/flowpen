@@ -61,6 +61,16 @@
         }
       }
     },
+    "Answer language": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yanıt dili"
+          }
+        }
+      }
+    },
     "Ask a follow-up…": {
       "localizations": {
         "tr": {
@@ -407,6 +417,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tekrar dene"
+          }
+        }
+      }
+    },
+    "Same as app": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uygulamayla aynı"
           }
         }
       }

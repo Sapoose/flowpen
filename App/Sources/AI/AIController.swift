@@ -8,6 +8,38 @@ struct AISelection: Equatable {
     /// Page overlay coordinates (see `AIPageProvider`).
     var region: CGRect
     var isFullPage: Bool
+    /// Freehand lasso shape (page overlay coordinates), when the editor provides it.
+    var outline: [CGPoint]? = nil
+
+    /// Flattens a CGPath into ≤ 240 points (curve end points + control points are enough for display).
+    static func points(from path: CGPath?) -> [CGPoint]? {
+        guard let path else { return nil }
+        var pts: [CGPoint] = []
+        path.applyWithBlock { el in
+            let e = el.pointee
+            switch e.type {
+            case .moveToPoint, .addLineToPoint: pts.append(e.points[0])
+            case .addQuadCurveToPoint: pts.append(e.points[1])
+            case .addCurveToPoint: pts.append(e.points[2])
+            default: break
+            }
+        }
+        guard pts.count >= 3 else { return nil }
+        if pts.count > 240 {
+            let step = Double(pts.count) / 240
+            pts = (0..<240).map { pts[min(pts.count - 1, Int(Double($0) * step))] }
+        }
+        return pts
+    }
+
+    static func flatten(_ pts: [CGPoint]?) -> [Double]? {
+        pts.map { $0.flatMap { [Double($0.x), Double($0.y)] } }
+    }
+
+    static func unflatten(_ v: [Double]?) -> [CGPoint]? {
+        guard let v, v.count >= 6 else { return nil }
+        return stride(from: 0, to: v.count - 1, by: 2).map { CGPoint(x: v[$0], y: v[$0 + 1]) }
+    }
 }
 
 /// Lifecycle of the current answer.
@@ -142,9 +174,14 @@ final class AIController: ObservableObject, AISelectionHandling {
     // MARK: AISelectionHandling
 
     func didSelect(pageID: UUID, region: CGRect) {
+        didSelect(pageID: pageID, region: region, outline: nil)
+    }
+
+    func didSelect(pageID: UUID, region: CGRect, outline: CGPath?) {
         guard region.width >= 4, region.height >= 4 else { return }
         if isOffline { offlineNudge += 1; warn() }
-        selection = AISelection(pageID: pageID, region: region, isFullPage: false)
+        selection = AISelection(pageID: pageID, region: region, isFullPage: false,
+                                outline: AISelection.points(from: outline))
         showChips()
     }
 
@@ -165,7 +202,8 @@ final class AIController: ObservableObject, AISelectionHandling {
         images = images.filter { $0.key == threadID }
         chipsVisible = false
         thread = t
-        selection = AISelection(pageID: t.pageID, region: t.region.cgRect, isFullPage: t.isFullPage)
+        selection = AISelection(pageID: t.pageID, region: t.region.cgRect, isFullPage: t.isFullPage,
+                                outline: AISelection.unflatten(t.outline))
         model = t.messages.last(where: { $0.role == .assistant })?.model
         downgraded = false
         liveText = ""
@@ -196,6 +234,7 @@ final class AIController: ObservableObject, AISelectionHandling {
         withAnimation(.easeOut(duration: 0.15)) { chipsVisible = false }
 
         var t = AIThread(pageID: sel.pageID, region: CodableRect(sel.region), isFullPage: sel.isFullPage)
+        t.outline = AISelection.flatten(sel.outline)
         let q = question?.trimmingCharacters(in: .whitespacesAndNewlines)
         let userText = (action == .custom && !(q ?? "").isEmpty) ? q! : action.label
         t.messages.append(AIMessage(role: .user, text: userText, mode: action.rawValue))
@@ -221,7 +260,8 @@ final class AIController: ObservableObject, AISelectionHandling {
         streamTask = Task { [weak self, weak provider] in
             // `provider` is only borrowed for the duration of the render call.
             let imgs = await AIRequestBuilder.makeImages(provider: provider, pageID: sel.pageID,
-                                                         region: sel.region, isFullPage: sel.isFullPage)
+                                                         region: sel.region, isFullPage: sel.isFullPage,
+                                                         outline: sel.outline)
             guard !Task.isCancelled, let self else { return }
             guard let imgs else { self.fail(.server); return }
             self.images[threadID] = imgs

@@ -232,7 +232,37 @@ extension EditorController: AIPageProvider {
         let region = overlayRect(fromPage: pr, page: page)
             .intersection(CGRect(origin: .zero, size: size))
         guard !region.isNull, region.width > 2, region.height > 2 else { return }
-        ai?.didSelect(pageID: id, region: region)
+        let outline = overlayPath(fromLassoPath: path, in: view, page: page)
+        ai?.didSelect(pageID: id, region: region, outline: outline)
+    }
+
+    /// Converts a path in the lasso view's coordinates to page overlay coordinates (point by point).
+    private func overlayPath(fromLassoPath path: CGPath, in view: UIView, page: PDFPage) -> CGPath {
+        let b = page.bounds(for: .cropBox)
+        let convert: (CGPoint) -> CGPoint = { [pdfView] p in
+            let pp = pdfView.convert(view.convert(p, to: pdfView), to: page)
+            return CGPoint(x: pp.x - b.minX, y: b.maxY - pp.y)
+        }
+        let out = CGMutablePath()
+        path.applyWithBlock { element in
+            let e = element.pointee
+            switch e.type {
+            case .moveToPoint:
+                out.move(to: convert(e.points[0]))
+            case .addLineToPoint:
+                out.addLine(to: convert(e.points[0]))
+            case .addQuadCurveToPoint:
+                out.addQuadCurve(to: convert(e.points[1]), control: convert(e.points[0]))
+            case .addCurveToPoint:
+                out.addCurve(to: convert(e.points[2]), control1: convert(e.points[0]), control2: convert(e.points[1]))
+            case .closeSubpath:
+                out.closeSubpath()
+            @unknown default:
+                break
+            }
+        }
+        if !out.isEmpty { out.closeSubpath() }
+        return out.copy() ?? out
     }
 
     func requestFullPageAI() {
