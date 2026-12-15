@@ -9,6 +9,9 @@ struct AIOverlay: View {
 
     @StateObject private var dictation = AIDictation()
     @State private var askText = ""
+    /// Offline pill: shown briefly when we go offline and whenever an AI action is tried offline.
+    @State private var offlineBannerVisible = false
+    @State private var offlineHideTask: Task<Void, Never>?
     @FocusState private var askFocused: Bool
 
     init(controller: AIController) {
@@ -45,18 +48,30 @@ struct AIOverlay: View {
                     AIAnswerContainer(controller: controller, size: geo.size)
                 }
 
-                if controller.isOffline {
-                    AIOfflineBanner(nudge: controller.offlineNudge)
-                        .frame(width: geo.size.width)
-                        .padding(.top, Theme.Size.topBarHeight + 8)
-                        .allowsHitTesting(false)
-                        .transition(.move(edge: .top).combined(with: .opacity))
+                if offlineBannerVisible && controller.isOffline {
+                    // Bottom-center (portrait) / bottom-leading (landscape): never over the toolbar
+                    // or the page pill. Only the pill itself takes touches.
+                    let portrait = geo.size.height > geo.size.width
+                    AIOfflineBanner(nudge: controller.offlineNudge, dismiss: hideOfflineBanner)
+                        .frame(maxWidth: min(460, geo.size.width - 32))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(width: geo.size.width, height: geo.size.height - 24,
+                               alignment: portrait ? .bottom : .bottomLeading)
+                        .padding(.leading, portrait ? 0 : 20)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .animation(Theme.Motion.smooth, value: controller.isOffline)
+            .animation(Theme.Motion.smooth, value: offlineBannerVisible)
         }
         .sheet(isPresented: $controller.historyPresented) {
             AIHistoryView(controller: controller)
+        }
+        .onAppear { if controller.isOffline { showOfflineBanner() } }
+        .onChange(of: controller.isOffline) { offline in
+            if offline { showOfflineBanner() } else { hideOfflineBanner() }
+        }
+        .onChange(of: controller.offlineNudge) { _ in
+            if controller.isOffline { showOfflineBanner() }
         }
         .onChange(of: controller.chipsVisible) { visible in
             if !visible {
@@ -64,6 +79,22 @@ struct AIOverlay: View {
                 dictation.stop()
             }
         }
+    }
+
+    private func showOfflineBanner() {
+        offlineBannerVisible = true
+        offlineHideTask?.cancel()
+        offlineHideTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            offlineBannerVisible = false
+        }
+    }
+
+    private func hideOfflineBanner() {
+        offlineHideTask?.cancel()
+        offlineHideTask = nil
+        offlineBannerVisible = false
     }
 
     private func dismissChips() {
@@ -310,6 +341,7 @@ struct AISelectionOutline: View {
 /// "Offline — drawing works; AI returns when you're back." Persistent while offline; shakes on nudge.
 struct AIOfflineBanner: View {
     var nudge: Int
+    var dismiss: () -> Void
     @State private var shake: CGFloat = 0
 
     var body: some View {
@@ -319,16 +351,31 @@ struct AIOfflineBanner: View {
             Text(AIL.t("Offline — drawing works; AI returns when you're back."))
                 .font(Theme.Font.footnote)
                 .foregroundStyle(Theme.Colors.textPrimary)
+                .lineLimit(2)
+            Button(action: dismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.Colors.textSecondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(AIL.t("Close"))
+            .accessibilityIdentifier("aiOfflineBannerClose")
         }
-        .padding(.horizontal, 14)
-        .frame(height: 36)
+        .padding(.leading, 14)
+        .padding(.trailing, 4)
+        .frame(minHeight: 36)
         .background(Capsule().fill(Theme.Colors.surfaceRaised))
         .overlay(Capsule().strokeBorder(Theme.Colors.rule, lineWidth: AIStyle.hairline))
         .elevation(.low)
+        .contentShape(Capsule())
+        .onTapGesture(perform: dismiss)
         .modifier(AIShake(amount: shake))
         .onChange(of: nudge) { _ in
             withAnimation(.linear(duration: 0.3)) { shake += 1 }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("aiOfflineBanner")
     }
 }

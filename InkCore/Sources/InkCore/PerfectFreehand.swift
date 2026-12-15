@@ -1,0 +1,456 @@
+// InkCore — Swift port of perfect-freehand (getStroke / getStrokePoints / getStrokeOutlinePoints).
+//
+// Original TypeScript library: https://github.com/steveruizok/perfect-freehand
+//
+// MIT License
+//
+// Copyright (c) 2021 Stephen Ruiz Ltd
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+//
+// Port notes (behaviour is kept identical to the TS original unless stated):
+// - Pressure < 0 means "no pressure" (the TS `undefined`): 0.25 for the first point, 0.5 otherwise.
+// - `taper: true` is `.full`, a number is `.distance(n)`, false/0 is `.none`.
+// - The outline loop is written as a resumable state machine so `InkLiveStrokeBuilder` can keep a
+//   frozen prefix of the outline for live drawing. A full run and a resumed run produce identical output.
+// - Non-finite input points are dropped by `PerfectFreehand.stroke` (the TS version would emit NaN).
+
+import Foundation
+
+// MARK: - Options
+
+/// How far a stroke end tapers.
+public enum InkTaper: Equatable {
+    /// No taper (TS `false` / `0`).
+    case none
+    /// Taper over the whole stroke length (TS `true`). Depends on total length, so live outlines with
+    /// a full taper are always recomputed in full.
+    case full
+    /// Taper over a fixed distance in points (TS number).
+    case distance(Double)
+}
+
+/// Start / end options (TS `start` / `end`).
+public struct InkTaperOptions {
+    /// Round cap when not tapering; `false` gives a flat (butt) cap.
+    public var cap: Bool
+    public var taper: InkTaper
+    /// Taper easing; nil uses perfect-freehand's defaults (start: t*(2-t), end: (t-1)^3+1).
+    public var easing: ((Double) -> Double)?
+
+    public init(cap: Bool = true, taper: InkTaper = .none, easing: ((Double) -> Double)? = nil) {
+        self.cap = cap; self.taper = taper; self.easing = easing
+    }
+}
+
+/// perfect-freehand `StrokeOptions`. Defaults equal the TS defaults.
+public struct InkStrokeOptions {
+    /// Base diameter of the stroke.
+    public var size: Double = 16
+    /// Effect of pressure on width (-1...1; 0 = constant width).
+    public var thinning: Double = 0.5
+    /// Softens the outline edges (0...1).
+    public var smoothing: Double = 0.5
+    /// Pulls input points toward the previous point (0...1); higher = smoother but laggier.
+    public var streamline: Double = 0.5
+    /// Pressure easing.
+    public var easing: (Double) -> Double = { $0 }
+    /// Derive pressure from velocity (use for finger/mouse input; turn off for Apple Pencil).
+    public var simulatePressure: Bool = true
+    public var start = InkTaperOptions()
+    public var end = InkTaperOptions()
+    /// The stroke is complete (TS `last`): the final point is used as-is instead of being streamlined.
+    public var last: Bool = false
+
+    public init(size: Double = 16, thinning: Double = 0.5, smoothing: Double = 0.5, streamline: Double = 0.5,
+                easing: @escaping (Double) -> Double = { $0 }, simulatePressure: Bool = true,
+                start: InkTaperOptions = InkTaperOptions(), end: InkTaperOptions = InkTaperOptions(),
+                last: Bool = false) {
+        self.size = size; self.thinning = thinning; self.smoothing = smoothing; self.streamline = streamline
+        self.easing = easing; self.simulatePressure = simulatePressure
+        self.start = start; self.end = end; self.last = last
+    }
+
+    /// Recommended Apple Pencil pen: pressure-varying width, light streamline (the live filter does
+    /// most of the smoothing), round caps. `width` is the nominal stroke width in points.
+    public static func pen(width: Double = 2.5) -> InkStrokeOptions {
+        InkStrokeOptions(size: width, thinning: 0.55, smoothing: 0.5, streamline: 0.45,
+                         easing: { $0 }, simulatePressure: false,
+                         start: InkTaperOptions(cap: true, taper: .none),
+                         end: InkTaperOptions(cap: true, taper: .none))
+    }
+
+    /// Recommended highlighter: constant width, no thinning, flat caps.
+    public static func highlighter(width: Double = 14) -> InkStrokeOptions {
+        InkStrokeOptions(size: width, thinning: 0, smoothing: 0.5, streamline: 0.5,
+                         easing: { $0 }, simulatePressure: false,
+                         start: InkTaperOptions(cap: false, taper: .none),
+                         end: InkTaperOptions(cap: false, taper: .none))
+    }
+}
+
+// MARK: - Stroke point
+
+/// perfect-freehand `StrokePoint`: a streamlined point with its direction and running length.
+public struct InkStrokePoint: Equatable {
+    public var point: InkVec
+    public var pressure: Double
+    /// Unit vector pointing from this point back to the previous one.
+    public var vector: InkVec
+    public var distance: Double
+    public var runningLength: Double
+}
+
+// MARK: - Algorithm
+
+public enum PerfectFreehand {
+    static let rateOfPressureChange = 0.275
+    static let fixedPi = Double.pi + 0.0001
+
+    /// TS `getStroke`: points → outline polygon to fill (nonzero or even-odd both work).
+    public static func stroke(_ points: [InkPoint], options: InkStrokeOptions = InkStrokeOptions()) -> [InkVec] {
+        let clean = points.allSatisfy { $0.isFinite } ? points : points.filter { $0.isFinite }
+        return outline(strokePoints(clean, options: options), options: options)
+    }
+
+    /// TS `getStrokeRadius`.
+    @inlinable public static func strokeRadius(size: Double, thinning: Double, pressure: Double,
+                                               easing: (Double) -> Double = { $0 }) -> Double {
+        size * easing(0.5 - thinning * (0.5 - pressure))
+    }
+
+    /// TS `getStrokePoints`.
+    public static func strokePoints(_ input: [InkPoint], options: InkStrokeOptions = InkStrokeOptions()) -> [InkStrokePoint] {
+        if input.isEmpty { return [] }
+        let t = 0.15 + (1 - options.streamline) * 0.85
+        let size = options.size
+        let isComplete = options.last
+
+        var pts = input
+        if pts.count == 2 {
+            let last = pts[1]
+            pts.removeLast()
+            for i in 1..<5 { pts.append(lerpTS(pts[0], last, Double(i) / 4)) }
+        }
+        if pts.count == 1 {
+            var p = pts[0]
+            p.x += 1; p.y += 1
+            pts.append(p)
+        }
+
+        var out: [InkStrokePoint] = []
+        out.reserveCapacity(pts.count)
+        out.append(firstStrokePoint(pts[0]))
+        var walker = StreamlineWalker(prev: out[0], t: t, size: size)
+        let max = pts.count - 1
+        for i in 1..<pts.count {
+            if let sp = walker.step(pts[i], isLast: i == max, isComplete: isComplete) { out.append(sp) }
+        }
+        out[0].vector = out.count > 1 ? out[1].vector : .zero
+        return out
+    }
+
+    /// TS `getStrokeOutlinePoints`.
+    public static func outline(_ points: [InkStrokePoint], options: InkStrokeOptions = InkStrokeOptions()) -> [InkVec] {
+        guard !points.isEmpty, options.size > 0 else { return [] }
+        let params = OutlineParams(points: points, options: options)
+        var state = OutlineState(points: points, params: params)
+        var left: [InkVec] = [], right: [InkVec] = []
+        left.reserveCapacity(points.count + 32)
+        right.reserveCapacity(points.count + 32)
+        var snapshot: OutlineSnapshot?
+        runOutline(points, from: 0, state: &state, left: &left, right: &right, params: params,
+                   snapshotAt: -1, snapshot: &snapshot)
+        return finishOutline(points, state: state, left: left, right: right, params: params)
+    }
+
+    // MARK: Internals shared with InkLiveStrokeBuilder
+
+    /// TS `lrp` on [x, y, pressure] arrays (time interpolated too for completeness).
+    static func lerpTS(_ a: InkPoint, _ b: InkPoint, _ t: Double) -> InkPoint { a.lerp(to: b, t) }
+
+    static func firstStrokePoint(_ p: InkPoint) -> InkStrokePoint {
+        InkStrokePoint(point: p.vec, pressure: p.pressure >= 0 ? p.pressure : 0.25,
+                       vector: InkVec(1, 1), distance: 0, runningLength: 0)
+    }
+
+    /// The streamline loop body of getStrokePoints, as a resumable walker.
+    struct StreamlineWalker {
+        var prev: InkStrokePoint
+        var t: Double
+        var size: Double
+        var runningLength: Double = 0
+        var hasReachedMinimumLength = false
+
+        init(prev: InkStrokePoint, t: Double, size: Double) {
+            self.prev = prev; self.t = t; self.size = size
+        }
+
+        /// Processes one input point. Mutates the walker (use a copy for a provisional last point).
+        mutating func step(_ p: InkPoint, isLast: Bool, isComplete: Bool) -> InkStrokePoint? {
+            let point = (isComplete && isLast) ? p.vec : prev.point.lerp(to: p.vec, t)
+            if prev.point == point { return nil }
+            let distance = point.distance(to: prev.point)
+            runningLength += distance
+            if !isLast && !hasReachedMinimumLength {
+                if runningLength < size { return nil }
+                hasReachedMinimumLength = true
+            }
+            let sp = InkStrokePoint(point: point, pressure: p.pressure >= 0 ? p.pressure : 0.5,
+                                    vector: (prev.point - point).normalized,
+                                    distance: distance, runningLength: runningLength)
+            prev = sp
+            return sp
+        }
+    }
+
+    struct OutlineParams {
+        var size: Double
+        var thinning: Double
+        var simulatePressure: Bool
+        var easing: (Double) -> Double
+        var capStart: Bool
+        var capEnd: Bool
+        var taperStartEase: (Double) -> Double
+        var taperEndEase: (Double) -> Double
+        var isComplete: Bool
+        var totalLength: Double
+        var taperStart: Double
+        var taperEnd: Double
+        var minDistance: Double
+
+        init(points: [InkStrokePoint], options o: InkStrokeOptions) {
+            size = o.size
+            thinning = o.thinning
+            simulatePressure = o.simulatePressure
+            easing = o.easing
+            capStart = o.start.cap
+            capEnd = o.end.cap
+            taperStartEase = o.start.easing ?? { t in t * (2 - t) }
+            taperEndEase = o.end.easing ?? { t in let u = t - 1; return u * u * u + 1 }
+            isComplete = o.last
+            totalLength = points[points.count - 1].runningLength
+            func resolve(_ t: InkTaper, size: Double, total: Double) -> Double {
+                switch t {
+                case .none: return 0
+                case .full: return Swift.max(size, total)
+                case .distance(let d): return d
+                }
+            }
+            taperStart = resolve(o.start.taper, size: o.size, total: totalLength)
+            taperEnd = resolve(o.end.taper, size: o.size, total: totalLength)
+            let md = o.size * o.smoothing
+            minDistance = md * md
+        }
+    }
+
+    struct OutlineState {
+        var prevPressure: Double
+        var radius: Double
+        var firstRadius: Double?
+        var prevVector: InkVec
+        var pl: InkVec
+        var pr: InkVec
+        var tl: InkVec
+        var tr: InkVec
+        var isPrevPointSharpCorner = false
+
+        init(points: [InkStrokePoint], params p: OutlineParams) {
+            // Initial pressure: average of the first ten points' (possibly simulated) pressures.
+            var acc = points[0].pressure
+            for curr in points.prefix(10) {
+                var pressure = curr.pressure
+                if p.simulatePressure {
+                    let sp = Swift.min(1, curr.distance / p.size)
+                    let rp = Swift.min(1, 1 - sp)
+                    pressure = Swift.min(1, acc + (rp - acc) * (sp * rateOfPressureChange))
+                }
+                acc = (acc + pressure) / 2
+            }
+            prevPressure = acc
+            radius = strokeRadius(size: p.size, thinning: p.thinning,
+                                  pressure: points[points.count - 1].pressure, easing: p.easing)
+            firstRadius = nil
+            prevVector = points[0].vector
+            pl = points[0].point
+            pr = pl; tl = pl; tr = pr
+        }
+    }
+
+    struct OutlineSnapshot {
+        var state: OutlineState
+        var leftCount: Int
+        var rightCount: Int
+    }
+
+    /// Main outline loop over `points[from...]`. If `snapshotAt` is reached, the state *before*
+    /// processing that index is stored in `snapshot`.
+    static func runOutline(_ points: [InkStrokePoint], from: Int, state s: inout OutlineState,
+                           left: inout [InkVec], right: inout [InkVec], params p: OutlineParams,
+                           snapshotAt: Int, snapshot: inout OutlineSnapshot?) {
+        let count = points.count
+        let totalLength = p.totalLength
+        var i = from
+        while i < count {
+            if i == snapshotAt {
+                snapshot = OutlineSnapshot(state: s, leftCount: left.count, rightCount: right.count)
+            }
+            defer { i += 1 }
+            let sp = points[i]
+            var pressure = sp.pressure
+            let point = sp.point, vector = sp.vector, distance = sp.distance, runningLength = sp.runningLength
+
+            // Skip points that are too close to the end of the line (except the last one).
+            if i < count - 1 && totalLength - runningLength < 3 { continue }
+
+            if p.thinning != 0 {
+                if p.simulatePressure {
+                    let spd = Swift.min(1, distance / p.size)
+                    let rp = Swift.min(1, 1 - spd)
+                    pressure = Swift.min(1, s.prevPressure + (rp - s.prevPressure) * (spd * rateOfPressureChange))
+                }
+                s.radius = strokeRadius(size: p.size, thinning: p.thinning, pressure: pressure, easing: p.easing)
+            } else {
+                s.radius = p.size / 2
+            }
+            if s.firstRadius == nil { s.firstRadius = s.radius }
+
+            let ts = runningLength < p.taperStart ? p.taperStartEase(runningLength / p.taperStart) : 1
+            let te = totalLength - runningLength < p.taperEnd
+                ? p.taperEndEase((totalLength - runningLength) / p.taperEnd) : 1
+            s.radius = Swift.max(0.01, s.radius * Swift.min(ts, te))
+
+            let nextVector = (i < count - 1 ? points[i + 1] : points[i]).vector
+            let nextDpr = i < count - 1 ? vector.dot(nextVector) : 1.0
+            let prevDpr = vector.dot(s.prevVector)
+            let isPointSharpCorner = prevDpr < 0 && !s.isPrevPointSharpCorner
+            let isNextPointSharpCorner = nextDpr < 0
+
+            if isPointSharpCorner || isNextPointSharpCorner {
+                // Draw a half-circle cap around a sharp corner.
+                let offset = s.prevVector.perpendicular * s.radius
+                let step = 1.0 / 13
+                var t = 0.0
+                while t <= 1 {
+                    s.tl = (point - offset).rotated(around: point, by: fixedPi * t)
+                    left.append(s.tl)
+                    s.tr = (point + offset).rotated(around: point, by: fixedPi * -t)
+                    right.append(s.tr)
+                    t += step
+                }
+                s.pl = s.tl
+                s.pr = s.tr
+                if isNextPointSharpCorner { s.isPrevPointSharpCorner = true }
+                continue
+            }
+            s.isPrevPointSharpCorner = false
+
+            if i == count - 1 {
+                let offset = vector.perpendicular * s.radius
+                left.append(point - offset)
+                right.append(point + offset)
+                continue
+            }
+
+            let offset = nextVector.lerp(to: vector, nextDpr).perpendicular * s.radius
+            s.tl = point - offset
+            if i <= 1 || s.pl.distanceSquared(to: s.tl) > p.minDistance {
+                left.append(s.tl)
+                s.pl = s.tl
+            }
+            s.tr = point + offset
+            if i <= 1 || s.pr.distanceSquared(to: s.tr) > p.minDistance {
+                right.append(s.tr)
+                s.pr = s.tr
+            }
+            s.prevPressure = pressure
+            s.prevVector = vector
+        }
+    }
+
+    /// Caps and assembly: left + endCap + reversed(right) + startCap.
+    static func finishOutline(_ points: [InkStrokePoint], state s: OutlineState,
+                              left: [InkVec], right: [InkVec], params p: OutlineParams) -> [InkVec] {
+        let firstPoint = points[0].point
+        let lastPoint = points.count > 1 ? points[points.count - 1].point : points[0].point + InkVec(1, 1)
+        var startCap: [InkVec] = []
+        var endCap: [InkVec] = []
+
+        if points.count == 1 {
+            if !(p.taperStart != 0 || p.taperEnd != 0) || p.isComplete {
+                // A dot.
+                let r = (s.firstRadius.map { $0 != 0 ? $0 : s.radius }) ?? s.radius
+                let start = firstPoint + (firstPoint - lastPoint).perpendicular.normalized * -r
+                var dot: [InkVec] = []
+                let step = 1.0 / 13
+                var t = step
+                while t <= 1 {
+                    dot.append(start.rotated(around: firstPoint, by: fixedPi * 2 * t))
+                    t += step
+                }
+                return dot
+            }
+        } else {
+            if p.taperStart != 0 || (p.taperEnd != 0 && points.count == 1) {
+                // Already tapered to a point.
+            } else if p.capStart, let r0 = right.first {
+                let step = 1.0 / 13
+                var t = step
+                while t <= 1 {
+                    startCap.append(r0.rotated(around: firstPoint, by: fixedPi * t))
+                    t += step
+                }
+            } else if let l0 = left.first, let r0 = right.first {
+                let corners = l0 - r0
+                let offsetA = corners * 0.5
+                let offsetB = corners * 0.51
+                startCap.append(firstPoint - offsetA)
+                startCap.append(firstPoint - offsetB)
+                startCap.append(firstPoint + offsetB)
+                startCap.append(firstPoint + offsetA)
+            }
+
+            let direction = (-points[points.count - 1].vector).perpendicular
+            if p.taperEnd != 0 || (p.taperStart != 0 && points.count == 1) {
+                endCap.append(lastPoint)
+            } else if p.capEnd {
+                let start = lastPoint + direction * s.radius
+                let step = 1.0 / 29
+                var t = step
+                while t < 1 {
+                    endCap.append(start.rotated(around: lastPoint, by: fixedPi * 3 * t))
+                    t += step
+                }
+            } else {
+                endCap.append(lastPoint + direction * s.radius)
+                endCap.append(lastPoint + direction * (s.radius * 0.99))
+                endCap.append(lastPoint - direction * (s.radius * 0.99))
+                endCap.append(lastPoint - direction * s.radius)
+            }
+        }
+
+        var out: [InkVec] = []
+        out.reserveCapacity(left.count + endCap.count + right.count + startCap.count)
+        out.append(contentsOf: left)
+        out.append(contentsOf: endCap)
+        out.append(contentsOf: right.reversed())
+        out.append(contentsOf: startCap)
+        return out
+    }
+}

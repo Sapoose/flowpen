@@ -121,7 +121,7 @@ enum AIRequestBuilder {
                 loop.move(to: pts[0])
                 for p in pts.dropFirst() { loop.addLine(to: p) }
                 loop.close()
-                loop.lineJoin = .round
+                loop.lineJoinStyle = .round
                 loop.lineCapStyle = .round
                 violet.withAlphaComponent(0.05).setFill()
                 loop.fill()
