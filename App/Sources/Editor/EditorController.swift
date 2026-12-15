@@ -133,8 +133,8 @@ final class EditorController: NSObject, ObservableObject {
     /// Bookmarks and per-page paper templates (editor.json sidecar).
     @Published var extras: NotebookExtras
     /// Zoom relative to fit-to-width (100 = fit).
-    @Published private(set) var zoomPercent = 100
-    @Published private(set) var isAtFit = true
+    @Published var zoomPercent = 100
+    @Published var isAtFit = true
     /// Index into `searchResults` of the match shown by the in-page stepper.
     @Published var currentHitIndex: Int?
     @Published var toast: EditorToast?
