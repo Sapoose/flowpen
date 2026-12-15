@@ -433,6 +433,7 @@ struct SpaceMenuView: View {
     let request: SpaceMenuRequest
     let rootSize: CGSize
     let onSize: (SpaceSize) -> Void
+    let onRemoveSpace: () -> Void
     let onBlankAfter: () -> Void
     let onDismiss: () -> Void
 
@@ -461,23 +462,40 @@ struct SpaceMenuView: View {
 
     private var menu: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Label {
-                Text("Insert space here", tableName: "Editor").font(Theme.Font.subhead)
-            } icon: {
-                Image(systemName: "rectangle.badge.plus")
-            }
-            .foregroundStyle(Theme.Colors.textPrimary)
-            .padding(.horizontal, 12)
-            .padding(.top, 12)
-            .padding(.bottom, 8)
+            if request.spaceID != nil {
+                Button(action: onRemoveSpace) {
+                    Label {
+                        Text("Remove space", tableName: "Editor").font(Theme.Font.callout)
+                    } icon: {
+                        Image(systemName: "rectangle.badge.minus")
+                    }
+                    .foregroundStyle(Theme.Colors.danger)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .frame(height: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("space-remove")
+            } else if request.canInsert {
+                Label {
+                    Text("Insert space here", tableName: "Editor").font(Theme.Font.subhead)
+                } icon: {
+                    Image(systemName: "rectangle.badge.plus")
+                }
+                .foregroundStyle(Theme.Colors.textPrimary)
+                .padding(.horizontal, 12)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
 
-            HStack(spacing: 8) {
-                sizeButton(.small, Text("Small", tableName: "Editor"))
-                sizeButton(.medium, Text("Medium", tableName: "Editor"))
-                sizeButton(.large, Text("Large", tableName: "Editor"))
+                HStack(spacing: 8) {
+                    sizeButton(.small, Text("Small", tableName: "Editor"))
+                    sizeButton(.medium, Text("Medium", tableName: "Editor"))
+                    sizeButton(.large, Text("Large", tableName: "Editor"))
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 12)
 
             Hairline()
 

@@ -23,9 +23,22 @@ struct PageRef: Identifiable, Codable, Hashable {
         case pdf(index: Int, crop: CodableRect?)
         /// A blank writing page of the given size in points.
         case blank(width: Double, height: Double)
+        /// A page of the original PDF (optionally limited to `crop`, as in `.pdf`) with blank
+        /// "solution space" inserted: the page stays ONE continuous page that is taller by the
+        /// sum of the space heights; content below each insertion line is shifted down.
+        case pdfSpaced(index: Int, crop: CodableRect?, spaces: [InsertedSpace])
     }
     var id: UUID
     var kind: Kind
+}
+
+/// Blank space inserted into a PDF page (see `PageRef.Kind.pdfSpaced`).
+struct InsertedSpace: Codable, Hashable, Identifiable {
+    var id: UUID
+    /// Insertion line: distance from the top of the original (cropped) page, in points.
+    var y: Double
+    /// Height of the blank area, in points.
+    var height: Double
 }
 
 struct CodableRect: Codable, Hashable {

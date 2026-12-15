@@ -27,6 +27,23 @@ enum AIFailure: Equatable {
     case notConfigured
 }
 
+/// High-frequency streaming text. Observed ONLY by the answer body (the web view wrapper), so
+/// tokens never invalidate the editor, toolbar or overlay.
+@MainActor
+final class AIStreamState: ObservableObject {
+    @Published fileprivate(set) var liveText = ""
+}
+
+/// Answer lifecycle (a handful of changes per answer). Observed by the answer surface and the
+/// selection outline, not by the editor.
+@MainActor
+final class AIAnswerStatus: ObservableObject {
+    @Published fileprivate(set) var phase: AIPhase = .idle
+    /// Model tier that is answering / answered the latest turn.
+    @Published fileprivate(set) var model: String?
+    @Published fileprivate(set) var downgraded = false
+}
+
 /// Central state of the AI layer for one open notebook. Created by the editor, which sets `provider`.
 @MainActor
 final class AIController: ObservableObject, AISelectionHandling {
@@ -35,6 +52,7 @@ final class AIController: ObservableObject, AISelectionHandling {
 
     weak var provider: AIPageProvider? {
         didSet {
+            if provider != nil { AIWebPool.warm() }
             guard provider?.notebookID != loadedNotebookID else { return }
             loadThreads()
         }
@@ -42,21 +60,15 @@ final class AIController: ObservableObject, AISelectionHandling {
 
     @Published private(set) var isBusy = false
 
-    // MARK: Published UI state
+    // MARK: Published UI state (coarse events only: open/close, thread finished, chips, threads list)
 
     @Published private(set) var selection: AISelection?
     @Published var chipsVisible = false
     @Published private(set) var answerVisible = false
     @Published private(set) var thread: AIThread?
-    /// Streaming text of the answer in progress (flushed ≤ 10×/s).
-    @Published private(set) var liveText = ""
-    @Published private(set) var phase: AIPhase = .idle
-    /// Model tier that is answering / answered the latest turn.
-    @Published private(set) var model: String?
-    @Published private(set) var downgraded = false
     @Published private(set) var isOffline = false
     @Published private(set) var quota: AIQuota?
-    @Published private(set) var remaining: Int?
+    private(set) var remaining: Int?
     @Published private(set) var threads: [AIThread] = []
     @Published var answerMode: AppSettings.AnswerMode
     /// AI history sheet (presented by AIOverlay; the editor may also present AIHistoryView itself).
@@ -67,6 +79,26 @@ final class AIController: ObservableObject, AISelectionHandling {
     @Published private(set) var offlineNudge = 0
 
     let speaker = AISpeaker()
+    let stream = AIStreamState()
+    let status = AIAnswerStatus()
+
+    /// Streaming text of the answer in progress (lives in `stream`, flushed ~7×/s).
+    var liveText: String {
+        get { stream.liveText }
+        set { if stream.liveText != newValue { stream.liveText = newValue } }
+    }
+    var phase: AIPhase {
+        get { status.phase }
+        set { if status.phase != newValue { status.phase = newValue } }
+    }
+    var model: String? {
+        get { status.model }
+        set { if status.model != newValue { status.model = newValue } }
+    }
+    var downgraded: Bool {
+        get { status.downgraded }
+        set { if status.downgraded != newValue { status.downgraded = newValue } }
+    }
 
     // MARK: Private
 
@@ -234,7 +266,7 @@ final class AIController: ObservableObject, AISelectionHandling {
 
     func retry() {
         guard let t = thread, t.messages.last?.role == .user else { return }
-        if images[t.id] == nil && loadImages(for: t) == nil {
+        if images[t.id] == nil && t.cropFile == nil {
             // Images never got made (e.g. a failed render): start the thread over.
             let action = AIQuickAction.from(t.messages.first?.mode) ?? .solve
             run(action, question: action == .custom ? t.messages.first?.text : nil, tier: pendingTier)
@@ -395,7 +427,10 @@ final class AIController: ObservableObject, AISelectionHandling {
         if isOffline {
             fail(.offline); return
         }
-        guard let imgs = images[t.id] ?? loadImages(for: t) else { fail(.server); return }
+        guard let imgs = await loadImages(for: t) else {
+            if !Task.isCancelled { fail(.server) }
+            return
+        }
         guard !Task.isCancelled else { return }
         streamGeneration += 1
         let generation = streamGeneration
@@ -457,7 +492,8 @@ final class AIController: ObservableObject, AISelectionHandling {
     private func scheduleFlush() {
         guard flushTask == nil else { return }
         flushTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 100_000_000)
+            // ~7 Hz: coalesces many tokens into one UI update.
+            try? await Task.sleep(nanoseconds: 140_000_000)
             guard let self, !Task.isCancelled else { return }
             self.flushTask = nil
             self.liveText = self.buffer
@@ -529,27 +565,46 @@ final class AIController: ObservableObject, AISelectionHandling {
 
     private var threadsURL: URL? { aiFolder?.appendingPathComponent("threads.json") }
 
+    /// Serial queue for threads.json and JPEG IO (never on the main thread).
+    private static let io = DispatchQueue(label: "flowpen.ai.io", qos: .utility)
+
     private func loadThreads() {
-        loadedNotebookID = provider?.notebookID
+        let nb = provider?.notebookID
+        loadedNotebookID = nb
         images = [:]
         thumbCache.removeAllObjects()
-        guard let url = threadsURL, let data = try? Data(contentsOf: url),
-              let list = try? JSONDecoder.flowpen.decode([AIThread].self, from: data) else {
-            threads = []
-            return
+        if !threads.isEmpty { threads = [] }
+        guard let url = threadsURL else { return }
+        Self.readThreads(url) { [weak self] list in
+            guard let self, self.loadedNotebookID == nb, !list.isEmpty else { return }
+            // Keep anything created meanwhile (unlikely) on top of what was on disk.
+            let fresh = self.threads.filter { t in !list.contains(where: { $0.id == t.id }) }
+            self.threads = list + fresh
         }
-        threads = list
     }
 
+    nonisolated private static func readThreads(_ url: URL, done: @escaping @MainActor ([AIThread]) -> Void) {
+        io.async {
+            let list = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder.flowpen.decode([AIThread].self, from: $0) } ?? []
+            Task { @MainActor in done(list) }
+        }
+    }
+
+    /// Encodes and writes threads.json off the main thread (called once per finished answer / delete).
     private func saveThreads() {
         guard let folder = aiFolder, let url = threadsURL else { return }
-        let list = threads
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let data = try JSONEncoder.flowpen.encode(list)
-            try data.write(to: url, options: .atomic)
-        } catch {
-            // Non-fatal: history just won't persist this time.
+        Self.writeThreads(threads, folder: folder, url: url)
+    }
+
+    nonisolated private static func writeThreads(_ list: [AIThread], folder: URL, url: URL) {
+        io.async {
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let data = try JSONEncoder.flowpen.encode(list)
+                try data.write(to: url, options: .atomic)
+            } catch {
+                // Non-fatal: history just won't persist this time.
+            }
         }
     }
 
@@ -566,21 +621,33 @@ final class AIController: ObservableObject, AISelectionHandling {
 
     private func storeImages(_ imgs: AIImages, for id: UUID) {
         guard let folder = aiFolder else { return }
-        let crop = folder.appendingPathComponent("\(id.uuidString)-crop.jpg")
-        let page = folder.appendingPathComponent("\(id.uuidString)-page.jpg")
-        DispatchQueue.global(qos: .utility).async {
+        Self.writeImages(imgs, folder: folder, id: id)
+    }
+
+    nonisolated private static func writeImages(_ imgs: AIImages, folder: URL, id: UUID) {
+        io.async {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try? imgs.crop.write(to: crop, options: .atomic)
-            if let p = imgs.page { try? p.write(to: page, options: .atomic) }
+            try? imgs.crop.write(to: folder.appendingPathComponent("\(id.uuidString)-crop.jpg"), options: .atomic)
+            if let p = imgs.page {
+                try? p.write(to: folder.appendingPathComponent("\(id.uuidString)-page.jpg"), options: .atomic)
+            }
         }
     }
 
-    private func loadImages(for t: AIThread) -> AIImages? {
-        guard let folder = aiFolder, let name = t.cropFile,
-              let crop = try? Data(contentsOf: folder.appendingPathComponent(name)) else { return nil }
-        let page = t.pageFile.flatMap { try? Data(contentsOf: folder.appendingPathComponent($0)) }
-        let imgs = AIImages(crop: crop, page: page)
-        images[t.id] = imgs
+    /// Reads a saved thread's JPEGs off the main thread (follow-ups on threads from history).
+    private func loadImages(for t: AIThread) async -> AIImages? {
+        if let cached = images[t.id] { return cached }
+        guard let folder = aiFolder, let name = t.cropFile else { return nil }
+        let cropURL = folder.appendingPathComponent(name)
+        let pageURL = t.pageFile.map { folder.appendingPathComponent($0) }
+        let imgs: AIImages? = await withCheckedContinuation { cont in
+            Self.io.async {
+                guard let crop = try? Data(contentsOf: cropURL) else { cont.resume(returning: nil); return }
+                let page = pageURL.flatMap { try? Data(contentsOf: $0) }
+                cont.resume(returning: AIImages(crop: crop, page: page))
+            }
+        }
+        if let imgs { images = images.filter { $0.key == t.id }; images[t.id] = imgs }
         return imgs
     }
 }

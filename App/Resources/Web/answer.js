@@ -63,6 +63,7 @@
   }
 
   var graphCache = new Map(); // key -> element
+  var contentWidth = 0;       // reset on resize / compact change
 
   /**
    * Converts Markdown with $..$ / $$..$$ math and ```graph blocks into safe HTML.
@@ -148,7 +149,10 @@
 
   function mountGraphs(root) {
     var slots = root.querySelectorAll(".fp-graph-slot");
-    var width = root.clientWidth || document.body.clientWidth || 360;
+    if (!slots.length) return;
+    // Width of the text column; cached so mounting never forces a synchronous layout.
+    if (!contentWidth) contentWidth = document.getElementById("root").clientWidth - 2 * parseFloat(getComputedStyle(document.body).getPropertyValue("--pad-x") || "16");
+    var width = contentWidth > 0 ? contentWidth : 360;
     for (var i = 0; i < slots.length; i++) {
       var key = slots[i].getAttribute("data-key") || "";
       var el = graphCache.get(key);
@@ -169,7 +173,9 @@
 
   function addCaret(root) {
     var target = root;
-    while (target.lastElementChild && !/^(PRE|DIV|TABLE|SPAN)$/.test(target.lastElementChild.tagName)) {
+    while (target.lastElementChild &&
+           (target.lastElementChild.classList.contains("blk") ||
+            !/^(PRE|DIV|TABLE|SPAN)$/.test(target.lastElementChild.tagName))) {
       target = target.lastElementChild;
     }
     if (target.classList && target.classList.contains("katex")) target = root;
@@ -208,10 +214,89 @@
     reportHeight();
   }
 
-  var lastHeight = -1;
+  // Height is only needed by the floating card. Throttled: ≤ 4×/s and only for changes > 8 px.
+  var lastHeight = -1, heightTimer = null, lastHeightPost = 0;
   function reportHeight() {
-    var h = Math.ceil(document.getElementById("root").getBoundingClientRect().height);
-    if (h !== lastHeight) { lastHeight = h; post({ type: "height", value: h }); }
+    if (heightTimer) return;
+    var wait = Math.max(0, 250 - (Date.now() - lastHeightPost));
+    heightTimer = setTimeout(function () {
+      heightTimer = null;
+      var h = Math.ceil(document.getElementById("root").getBoundingClientRect().height);
+      if (lastHeight < 0 || Math.abs(h - lastHeight) > 8) {
+        lastHeight = h; lastHeightPost = Date.now();
+        post({ type: "height", value: h });
+      }
+    }, wait);
+  }
+
+  // ---------- Incremental block rendering ----------
+  /**
+   * Splits Markdown into top-level blocks at blank lines outside code fences and $$ math.
+   * Blocks starting with indentation (list continuations) are merged into the previous block.
+   */
+  function splitBlocks(md) {
+    var lines = String(md).replace(/\r\n?/g, "\n").split("\n");
+    var blocks = [], cur = [], fence = null, inMath = false;
+    function flush() { if (cur.length) { blocks.push(cur.join("\n")); cur = []; } }
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      var fm = /^[ \t]*(```|~~~)/.exec(line);
+      if (fence) { if (fm && fm[1] === fence) fence = null; cur.push(line); continue; }
+      if (fm) { fence = fm[1]; cur.push(line); continue; }
+      var dollars = (line.match(/\$\$/g) || []).length;
+      if (dollars % 2 === 1) inMath = !inMath;
+      if (!inMath && line.trim() === "") { flush(); continue; }
+      if (cur.length === 0 && blocks.length && /^[ \t]+\S/.test(line)) {
+        // Continuation of the previous block (indented list content): reopen it.
+        cur = [blocks.pop(), ""];
+      }
+      cur.push(line);
+    }
+    flush();
+    return blocks;
+  }
+
+  var blockCache = new Map(); // "src" -> element, for finished blocks
+  function renderBlock(src, streaming) {
+    var el = document.createElement("div");
+    el.className = "blk";
+    el.innerHTML = toHTML(src, streaming);
+    enhance(el);
+    return el;
+  }
+  function finishedBlock(src) {
+    var el = blockCache.get(src);
+    if (!el) {
+      el = renderBlock(src, false);
+      if (blockCache.size > 400) blockCache.clear();
+      blockCache.set(src, el);
+    }
+    return el;
+  }
+
+  /** Renders `md` into `container` reusing unchanged finished blocks; only the tail block is rebuilt. */
+  function renderInto(container, md, streaming) {
+    var blocks = splitBlocks(md || "");
+    var nFinished = streaming ? Math.max(0, blocks.length - 1) : blocks.length;
+    var kids = container.children;
+    var used = new Set();
+    for (var i = 0; i < nFinished; i++) {
+      var el = finishedBlock(blocks[i]);
+      // The same text twice in one answer (or already placed elsewhere): use a fresh render.
+      if (used.has(el) || (el.parentNode && el.parentNode !== container)) el = renderBlock(blocks[i], false);
+      used.add(el);
+      if (kids[i] !== el) {
+        if (kids[i]) container.insertBefore(el, kids[i]); else container.appendChild(el);
+      }
+    }
+    var keep = nFinished;
+    if (streaming && blocks.length > nFinished) {
+      var tail = renderBlock(blocks[blocks.length - 1], true);
+      tail.classList.add("tail");
+      if (kids[keep]) container.replaceChild(tail, kids[keep]); else container.appendChild(tail);
+      keep++;
+    }
+    while (container.children.length > keep) container.removeChild(container.lastElementChild);
   }
 
   // ---------- Public API ----------
@@ -221,37 +306,69 @@
     if (key === historyKey) return;
     historyKey = key;
     var root = document.getElementById("history");
-    var html = "";
+    root.textContent = "";
     (turns || []).forEach(function (t, i) {
       if (t.role === "user") {
-        if (i > 0) html += '<div class="divider"></div>';
-        if (t.text) html += '<div class="question">' + escapeHTML(t.text) + "</div>";
+        if (t.text) {
+          var q = document.createElement("div");
+          q.className = "question";
+          q.textContent = t.text;
+          root.appendChild(q);
+        }
       } else {
-        html += '<div class="turn">' + toHTML(t.text || "", false) + "</div>";
+        var turn = document.createElement("div");
+        turn.className = "turn";
+        splitBlocks(t.text || "").forEach(function (b) { turn.appendChild(renderBlock(b, false)); });
+        root.appendChild(turn);
       }
     });
-    root.innerHTML = html;
-    enhance(root);
     afterUpdate(false);
   };
 
-  var lastLive = null;
+  // Live updates are coalesced to one DOM update per animation frame.
+  var lastLive = null, pendingLive = null, rafPending = false, liveQuestion = null;
   window.render = function (md, opts) {
     opts = opts || {};
-    var streaming = !!opts.streaming;
-    var key = (streaming ? "1" : "0") + (opts.dim ? "1" : "0") + (opts.question || "") + "\u0000" + md;
+    pendingLive = { md: md || "", streaming: !!opts.streaming, dim: !!opts.dim, question: opts.question || "" };
+    if (rafPending) return;
+    rafPending = true;
+    (window.requestAnimationFrame || function (f) { return setTimeout(f, 16); })(flushLive);
+  };
+
+  function flushLive() {
+    rafPending = false;
+    var p = pendingLive;
+    if (!p) return;
+    pendingLive = null;
+    renderLiveNow(p);
+  }
+
+  function renderLiveNow(p) {
+    var key = (p.streaming ? "1" : "0") + (p.dim ? "1" : "0") + p.question + "\u0000" + p.md;
     if (key === lastLive) return;
     lastLive = key;
     var live = document.getElementById("live");
-    var html = "";
-    if (opts.question) html += '<div class="divider"></div><div class="question">' + escapeHTML(opts.question) + "</div>";
-    html += '<div class="turn">' + toHTML(md || "", streaming) + "</div>";
-    live.innerHTML = html;
-    live.classList.toggle("dim", !!opts.dim);
-    enhance(live);
-    if (streaming) addCaret(live.lastElementChild || live);
-    afterUpdate(streaming);
-  };
+    if (liveQuestion !== p.question) {
+      liveQuestion = p.question;
+      live.textContent = "";
+      if (p.question) {
+        var q = document.createElement("div");
+        q.className = "question";
+        q.textContent = p.question;
+        live.appendChild(q);
+      }
+      var turn = document.createElement("div");
+      turn.className = "turn";
+      live.appendChild(turn);
+    }
+    var body = live.lastElementChild;
+    var old = body.querySelector(".caret");
+    if (old) old.remove();
+    renderInto(body, p.md, p.streaming);
+    live.classList.toggle("dim", p.dim);
+    if (p.streaming) addCaret(body.lastElementChild || body);
+    afterUpdate(p.streaming);
+  }
 
   window.setLabels = function (l) {
     for (var k in l) if (Object.prototype.hasOwnProperty.call(l, k)) labels[k] = l[k];
@@ -279,18 +396,24 @@
     el.textContent = css;
     rerenderAll();
   };
-  window.setCompact = function (on) { document.body.classList.toggle("compact", !!on); reportHeight(); };
+  window.setCompact = function (on) {
+    var was = document.body.classList.contains("compact");
+    document.body.classList.toggle("compact", !!on);
+    if (was !== !!on) rerenderAll();
+  };
   window.scrollToBottom = function () { pinned = true; newBtn().hidden = true; afterUpdate(false); };
 
   function rerenderAll() {
+    contentWidth = 0;
     graphCache.clear();
+    blockCache.clear();
     var h = historyKey; historyKey = null;
     if (h !== null) window.setThread(JSON.parse(h));
-    var l = lastLive; lastLive = null;
+    var l = lastLive; lastLive = null; liveQuestion = null;
     if (l !== null) {
       // key = flags + question + NUL + md
       var nul = l.indexOf("\u0000");
-      window.render(l.slice(nul + 1), { streaming: l[0] === "1", dim: l[1] === "1", question: l.slice(2, nul) });
+      renderLiveNow({ md: l.slice(nul + 1), streaming: l[0] === "1", dim: l[1] === "1", question: l.slice(2, nul) });
     }
   }
 
@@ -314,6 +437,11 @@
     post({ type: "ready" });
   });
 
-  // Exposed for tests.
+  // Exposed for tests / benchmarks.
   window.__fpToHTML = toHTML;
+  window.__fpRenderNow = function (md, opts) {
+    opts = opts || {};
+    renderLiveNow({ md: md || "", streaming: !!opts.streaming, dim: !!opts.dim, question: opts.question || "" });
+  };
+  window.__fpSplitBlocks = function (md) { return splitBlocks(md); };
 })();

@@ -57,6 +57,7 @@ struct EditorView: View {
                 if let request = editor.spaceMenu {
                     SpaceMenuView(request: request, rootSize: geo.size,
                                   onSize: { editor.insertSpace($0, at: request) },
+                                  onRemoveSpace: { editor.requestRemoveSpace(request) },
                                   onBlankAfter: { editor.insertBlankPage(after: request.pageID) },
                                   onDismiss: { editor.spaceMenu = nil })
                 }
@@ -84,6 +85,23 @@ struct EditorView: View {
         }
         .sheet(isPresented: $showSettings) {
             SettingsView()
+        }
+        .alert(Text("Remove this space?", tableName: "Editor"),
+               isPresented: Binding(get: { editor.pendingSpaceRemoval != nil },
+                                    set: { if !$0 { editor.pendingSpaceRemoval = nil } })) {
+            Button(role: .destructive) {
+                if let r = editor.pendingSpaceRemoval { editor.removeSpace(r) }
+            } label: {
+                Text("Remove", tableName: "Editor")
+            }
+            .accessibilityIdentifier("confirmRemoveSpace")
+            Button(role: .cancel) {
+                editor.pendingSpaceRemoval = nil
+            } label: {
+                Text("Cancel", tableName: "Editor")
+            }
+        } message: {
+            Text("The ink inside this space will be deleted.", tableName: "Editor")
         }
     }
 

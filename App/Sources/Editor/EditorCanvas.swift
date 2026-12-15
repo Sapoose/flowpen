@@ -118,6 +118,10 @@ final class InkCanvasView: PKCanvasView {
     weak var sharedUndoManager: UndoManager?
     /// True while the editor assigns a drawing loaded from disk (not a user edit).
     var isLoadingDrawing = false
+    /// True while the editor sets the drawing itself (smoothing, eraser preview, undo snapshots).
+    var isProgrammaticChange = false
+    /// Stroke count after the last change, to detect "one new stroke was added".
+    var lastStrokeCount = 0
 
     override var undoManager: UndoManager? { sharedUndoManager ?? super.undoManager }
 }
@@ -130,6 +134,10 @@ final class PageOverlayView: UIView {
     var isLoaded = false
     /// Token of the in-flight ink load (cancelled when the overlay is released).
     var loadToken: InkLoadToken?
+    /// Whole-stroke eraser with preview (enabled only in that eraser mode).
+    let strokeEraser = ImmediatePanGestureRecognizer()
+    /// When true the overlay itself takes touches (stroke eraser) instead of passing them through.
+    var capturesTouches = false
     var onMarkerTap: ((UUID) -> Void)?
 
     /// 1 / zoom, so markers keep a constant on-screen size.
@@ -139,7 +147,9 @@ final class PageOverlayView: UIView {
 
     private var markers: [MarginMarkerButton] = []
     private var spaceEdges: [CAShapeLayer] = []
+    private var spaceRects: [CGRect] = []
     private var spaceLabel: UILabel?
+    private var spaceLabelRect: CGRect = .zero
     private var markerSignature = ""
 
     init(pageID: UUID, undoManager: UndoManager) {
@@ -159,7 +169,12 @@ final class PageOverlayView: UIView {
         // Ink keeps its authored colors in dark mode (PencilKit would otherwise invert black ink).
         canvas.overrideUserInterfaceStyle = .light
         canvas.accessibilityIdentifier = "inkCanvas"
+        canvas.layer.shouldRasterize = false
+        layer.shouldRasterize = false
         addSubview(canvas)
+        strokeEraser.isEnabled = false
+        strokeEraser.cancelsTouchesInView = true
+        addGestureRecognizer(strokeEraser)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -177,6 +192,7 @@ final class PageOverlayView: UIView {
     /// Let touches that hit nothing interactive fall through to the PDF view (scrolling).
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
+        if hit === self || hit === canvas, capturesTouches { return self }
         return hit === self ? nil : hit
     }
 
@@ -218,19 +234,19 @@ final class PageOverlayView: UIView {
 
     // MARK: Solution space decor (overlay only; never drawn into the PDF / exports)
 
-    /// Dashed top/bottom edges (#1B1915 @ 30%, [4, 4]) and, for a freshly inserted block,
-    /// a "SOLUTION SPACE" corner label that fades after 2 s.
-    func showSolutionSpaceDecor(label showLabel: Bool) {
-        if spaceEdges.isEmpty {
-            for _ in 0..<2 {
-                let l = CAShapeLayer()
-                l.strokeColor = UIColor(red: 0x1B / 255, green: 0x19 / 255, blue: 0x15 / 255, alpha: 0.30).cgColor
-                l.fillColor = nil
-                layer.addSublayer(l)
-                spaceEdges.append(l)
-            }
+    /// Dashed top/bottom edges (#1B1915 @ 30%, [4, 4]) for each inserted space (overlay coordinates)
+    /// and, for a freshly inserted one, a "SOLUTION SPACE" corner label that fades after 2 s.
+    func setSolutionSpaces(_ rects: [CGRect], fresh: CGRect?) {
+        spaceRects = rects
+        while spaceEdges.count < rects.count * 2 {
+            let l = CAShapeLayer()
+            l.strokeColor = UIColor(red: 0x1B / 255, green: 0x19 / 255, blue: 0x15 / 255, alpha: 0.30).cgColor
+            l.fillColor = nil
+            layer.addSublayer(l)
+            spaceEdges.append(l)
         }
-        if showLabel, spaceLabel == nil {
+        while spaceEdges.count > rects.count * 2 { spaceEdges.removeLast().removeFromSuperlayer() }
+        if let fresh, spaceLabel == nil {
             let label = UILabel()
             let font = UIFont.monospacedSystemFont(ofSize: 11, weight: .medium)
             label.attributedText = NSAttributedString(
@@ -242,6 +258,7 @@ final class PageOverlayView: UIView {
             label.accessibilityIdentifier = "solutionSpaceLabel"
             addSubview(label)
             spaceLabel = label
+            spaceLabelRect = fresh
             UIView.animate(withDuration: 0.4, delay: 2, options: [.curveEaseOut, .allowUserInteraction]) {
                 label.alpha = 0
             } completion: { [weak self, weak label] _ in
@@ -253,23 +270,26 @@ final class PageOverlayView: UIView {
     }
 
     private func layoutSolutionSpace() {
-        guard !spaceEdges.isEmpty else { return }
         let w = Theme.Line.rule * markerScale
-        let ys = [w / 2, bounds.height - w / 2]
-        for (l, y) in zip(spaceEdges, ys) {
-            let path = UIBezierPath()
-            path.move(to: CGPoint(x: 0, y: y))
-            path.addLine(to: CGPoint(x: bounds.width, y: y))
-            l.path = path.cgPath
-            l.lineWidth = w
-            l.lineDashPattern = [NSNumber(value: Double(4 * markerScale)), NSNumber(value: Double(4 * markerScale))]
-            l.frame = bounds
+        var i = 0
+        for r in spaceRects {
+            for y in [r.minY + w / 2, r.maxY - w / 2] where i < spaceEdges.count {
+                let l = spaceEdges[i]
+                let path = UIBezierPath()
+                path.move(to: CGPoint(x: 0, y: y))
+                path.addLine(to: CGPoint(x: bounds.width, y: y))
+                l.path = path.cgPath
+                l.lineWidth = w
+                l.lineDashPattern = [NSNumber(value: Double(4 * markerScale)), NSNumber(value: Double(4 * markerScale))]
+                l.frame = bounds
+                i += 1
+            }
         }
         if let label = spaceLabel {
             label.transform = CGAffineTransform(scaleX: markerScale, y: markerScale)
             let size = label.bounds.size
-            label.center = CGPoint(x: 10 * markerScale + size.width * markerScale / 2,
-                                   y: 10 * markerScale + size.height * markerScale / 2)
+            label.center = CGPoint(x: spaceLabelRect.minX + 10 * markerScale + size.width * markerScale / 2,
+                                   y: spaceLabelRect.minY + 10 * markerScale + size.height * markerScale / 2)
         }
     }
 

@@ -113,7 +113,12 @@ struct AIAnswerContainer: View {
             )
             .clipShape(UnevenRoundedRectangle(topLeadingRadius: Theme.Radius.sheet,
                                               topTrailingRadius: Theme.Radius.sheet, style: .continuous))
-            .elevation(.mid)
+            .background(
+                UnevenRoundedRectangle(topLeadingRadius: Theme.Radius.sheet, topTrailingRadius: Theme.Radius.sheet,
+                                       style: .continuous)
+                    .fill(Theme.Colors.surface)
+                    .elevation(.mid)
+            )
             .offset(y: size.height - h)
             .transition(.move(edge: .bottom))
     }
@@ -171,8 +176,15 @@ struct AIAnswerContainer: View {
                                    }
                                })
             .frame(width: cardWidth)
+            .background(Theme.Colors.surface)
             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous))
-            .aiSurface(radius: Theme.Radius.panel, elevation: .high)
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
+                .strokeBorder(Theme.Colors.rule, lineWidth: AIStyle.hairline)
+                .allowsHitTesting(false))
+            // Shadow on a static shape behind the card, not on the (changing) content.
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
+                .fill(Theme.Colors.surface)
+                .elevation(.high))
             .background(GeometryReader { g in
                 Color.clear.onAppear { cardHeight = g.size.height }
                     .onChange(of: g.size.height) { cardHeight = $0 }
@@ -193,8 +205,9 @@ struct AIAnswerContent: View {
     var headerDragEnded: ((CGSize, CGSize) -> Void)? = nil
 
     @ObservedObject private var speaker: AISpeaker
+    /// Lifecycle only (thinking/streaming/done): a few updates per answer. Tokens go to AIAnswerBody.
+    @ObservedObject private var status: AIAnswerStatus
     @StateObject private var dictation = AIDictation()
-    @State private var webHeight: CGFloat = 40
     @State private var followupText = ""
     @State private var copied = false
     @FocusState private var fieldFocused: Bool
@@ -207,6 +220,7 @@ struct AIAnswerContent: View {
         self.headerDrag = headerDrag
         self.headerDragEnded = headerDragEnded
         self._speaker = ObservedObject(wrappedValue: controller.speaker)
+        self._status = ObservedObject(wrappedValue: controller.status)
     }
 
     var body: some View {
@@ -214,7 +228,8 @@ struct AIAnswerContent: View {
             if presentation == .bottomSheet { sheetHandle }
             header
             AIHairline()
-            answerBody
+            AIAnswerBody(controller: controller, stream: controller.stream, status: controller.status,
+                         compact: presentation == .card, maxBodyHeight: maxBodyHeight)
             statusRows
             AIHairline()
             footer
@@ -273,7 +288,7 @@ struct AIAnswerContent: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
-            if let name = AIModelName.display(controller.model) {
+            if let name = AIModelName.display(status.model) {
                 Text(name)
                     .font(Theme.Font.eyebrow)
                     .textCase(.uppercase)
@@ -327,55 +342,9 @@ struct AIAnswerContent: View {
         .accessibilityIdentifier(id)
     }
 
-    // MARK: Body
-
-    private var renderHistory: [AIRenderTurn] {
-        guard let t = controller.thread else { return [] }
-        var msgs = t.messages
-        if controller.phase != .done && controller.phase != .idle, msgs.last?.role == .user { msgs.removeLast() }
-        return msgs.enumerated().map { i, m in
-            if m.role == .user {
-                // The first quick-action turn is already the header title.
-                let hide = i == 0 && AIQuickAction.from(m.mode).map { $0 != .custom } == true
-                return AIRenderTurn(role: "user", text: hide ? "" : m.text)
-            }
-            return AIRenderTurn(role: "assistant", text: m.text)
-        }
-    }
-
-    private var renderLive: AIRenderLive {
-        let pending = controller.phase != .done && controller.phase != .idle
-        guard pending, let t = controller.thread else {
-            return AIRenderLive(markdown: "", streaming: false, dim: false, question: nil)
-        }
-        var question: String?
-        if let last = t.messages.last, last.role == .user {
-            let isFirst = t.messages.count == 1
-            let isQuick = AIQuickAction.from(last.mode).map { $0 != .custom } == true
-            if !(isFirst && isQuick) { question = last.text }
-        }
-        var failed = false
-        if case .failed = controller.phase { failed = true }
-        return AIRenderLive(markdown: controller.liveText,
-                            streaming: controller.phase == .streaming,
-                            dim: failed,
-                            question: question)
-    }
-
-    @ViewBuilder
-    private var answerBody: some View {
-        let web = AIAnswerWebView(history: renderHistory, live: renderLive,
-                                  compact: presentation == .card, contentHeight: $webHeight)
-        if presentation == .card {
-            web.frame(height: min(max(webHeight, 24), max(120, maxBodyHeight)))
-        } else {
-            web.frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
     @ViewBuilder
     private var statusRows: some View {
-        switch controller.phase {
+        switch status.phase {
         case .thinking:
             AIThinkingRow()
                 .padding(.horizontal, 16)
@@ -385,7 +354,7 @@ struct AIAnswerContent: View {
             AIFailureView(failure: f, retry: { controller.retry() }, dismiss: { controller.closeAnswer() })
                 .padding(16)
         default:
-            if controller.downgraded && controller.phase == .done {
+            if status.downgraded && status.phase == .done {
                 Label(AIL.t("Today's Opus limit is reached, so Sonnet answered."), systemImage: "info.circle")
                     .font(Theme.Font.footnote)
                     .foregroundStyle(Theme.Colors.textSecondary)
@@ -400,7 +369,7 @@ struct AIAnswerContent: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if controller.phase == .done {
+            if status.phase == .done {
                 actionRow
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -426,7 +395,7 @@ struct AIAnswerContent: View {
                     }
                 )
                 .padding(.horizontal, -16)
-            } else if controller.isStreaming {
+            } else if (status.phase == .thinking || status.phase == .streaming) {
                 Button { controller.cancel() } label: {
                     Label(AIL.t("Stop"), systemImage: "stop.circle")
                         .font(Theme.Font.chip)
@@ -459,7 +428,7 @@ struct AIAnswerContent: View {
                 }
             }
             Spacer(minLength: 8)
-            if controller.model != "opus" {
+            if status.model != "opus" {
                 Button { controller.strongerSolve() } label: {
                     Label(AIL.t("Stronger solve"), systemImage: "bolt")
                         .font(.system(size: 14, weight: .semibold))
@@ -494,7 +463,7 @@ struct AIAnswerContent: View {
     }
 
     private var canSend: Bool {
-        !followupText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !controller.isStreaming
+        !followupText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !(status.phase == .thinking || status.phase == .streaming)
     }
 
     private var inputField: some View {
@@ -524,6 +493,63 @@ struct AIAnswerContent: View {
         dictation.stop()
         controller.sendFollowup(followupText)
         followupText = ""
+    }
+}
+
+// MARK: - Body (the only view that observes streaming text)
+
+/// Rendered thread. Observes `AIStreamState`, so each (throttled) token update re-evaluates only
+/// this small view; the web view then diffs and renders incrementally.
+struct AIAnswerBody: View {
+    let controller: AIController
+    @ObservedObject var stream: AIStreamState
+    @ObservedObject var status: AIAnswerStatus
+    let compact: Bool
+    let maxBodyHeight: CGFloat
+    @State private var webHeight: CGFloat = 40
+
+    private var pending: Bool { status.phase != .done && status.phase != .idle }
+
+    private var renderHistory: [AIRenderTurn] {
+        guard let t = controller.thread else { return [] }
+        var msgs = t.messages
+        if pending, msgs.last?.role == .user { msgs.removeLast() }
+        return msgs.enumerated().map { i, m in
+            if m.role == .user {
+                // The first quick-action turn is already the header title.
+                let hide = i == 0 && AIQuickAction.from(m.mode).map { $0 != .custom } == true
+                return AIRenderTurn(role: "user", text: hide ? "" : m.text)
+            }
+            return AIRenderTurn(role: "assistant", text: m.text)
+        }
+    }
+
+    private var renderLive: AIRenderLive {
+        guard pending, let t = controller.thread else {
+            return AIRenderLive(markdown: "", streaming: false, dim: false, question: nil)
+        }
+        var question: String?
+        if let last = t.messages.last, last.role == .user {
+            let isFirst = t.messages.count == 1
+            let isQuick = AIQuickAction.from(last.mode).map { $0 != .custom } == true
+            if !(isFirst && isQuick) { question = last.text }
+        }
+        var failed = false
+        if case .failed = status.phase { failed = true }
+        return AIRenderLive(markdown: stream.liveText, streaming: status.phase == .streaming,
+                            dim: failed, question: question)
+    }
+
+    var body: some View {
+        let web = AIAnswerWebView(history: renderHistory, live: renderLive, compact: compact,
+                                  contentHeight: compact ? $webHeight : nil)
+        if compact {
+            // Card: sized to content (height reports are throttled in JS), scrolls beyond the cap.
+            web.frame(height: min(max(webHeight, 24), max(120, maxBodyHeight)))
+        } else {
+            // Panel / sheet: fixed frame, the web view scrolls itself — no height round-trip.
+            web.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 }
 

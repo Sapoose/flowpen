@@ -7,68 +7,6 @@ import PencilKit
 
 extension EditorController {
 
-    /// Splits the pressed page at `request.overlayY` into top band + blank space + bottom band.
-    func insertSpace(_ size: SpaceSize, at request: SpaceMenuRequest) {
-        spaceMenu = nil
-        // Crop bands assume an unrotated page; insert-space is disabled on rotated pages.
-        guard let idx = indexByID[request.pageID], idx < pages.count, idx < meta.pages.count,
-              pages[idx].rotation % 360 == 0 else { return }
-        saveAllInk()
-        let ref = meta.pages[idx]
-        let box = pages[idx].bounds(for: .cropBox)
-        let y = min(max(request.overlayY, 0), box.height)
-        let blank = PageRef(id: UUID(), kind: .blank(width: Double(box.width), height: Double(size.height)))
-        let minBand: CGFloat = 24
-        var newRefs: [PageRef]
-
-        if y < minBand {
-            newRefs = [blank, ref]                           // too close to the top edge: space before
-        } else if y > box.height - minBand {
-            newRefs = [ref, blank]                           // too close to the bottom edge: space after
-        } else {
-            let cut = box.maxY - y                           // PDF page coordinates (origin bottom-left)
-            let topKind: PageRef.Kind
-            let bottomKind: PageRef.Kind
-            switch ref.kind {
-            case .pdf(let index, _):
-                let topRect = CGRect(x: box.minX, y: cut, width: box.width, height: box.maxY - cut)
-                let bottomRect = CGRect(x: box.minX, y: box.minY, width: box.width, height: cut - box.minY)
-                topKind = .pdf(index: index, crop: CodableRect(topRect))
-                bottomKind = .pdf(index: index, crop: CodableRect(bottomRect))
-            case .blank(let w, _):
-                topKind = .blank(width: w, height: Double(y))
-                bottomKind = .blank(width: w, height: Double(box.height - y))
-            }
-            let topRef = PageRef(id: UUID(), kind: topKind)
-            let bottomRef = PageRef(id: UUID(), kind: bottomKind)
-
-            // Split the ink: strokes whose bounds' midY is above the cut stay on top; the rest move up.
-            let drawing = currentDrawing(for: ref.id)
-            var topStrokes: [PKStroke] = []
-            var bottomStrokes: [PKStroke] = []
-            for stroke in drawing.strokes {
-                if stroke.renderBounds.midY < y { topStrokes.append(stroke) } else { bottomStrokes.append(stroke) }
-            }
-            let topDrawing = PKDrawing(strokes: topStrokes)
-            let bottomDrawing = PKDrawing(strokes: bottomStrokes)
-                .transformed(using: CGAffineTransform(translationX: 0, y: -y))
-            ink.write(topDrawing, for: topRef.id)
-            ink.write(bottomDrawing, for: bottomRef.id)
-            ink.write(nil, for: ref.id)
-            dirty.remove(ref.id)                             // its ink now lives in the two bands
-            newRefs = [topRef, blank, bottomRef]
-        }
-
-        freshSpaceIDs.insert(blank.id)
-        ink.flush()                                          // ink on disk before meta points at it
-        replacePages(idx..<(idx + 1), with: newRefs)
-        if meta.lastPageID == ref.id, !newRefs.contains(where: { $0.id == ref.id }) {
-            meta.lastPageID = newRefs.first?.id
-        }
-        persistMeta()
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-    }
-
     /// Inserts a blank A4-ratio page (same width) after the given page.
     func insertBlankPage(after pageID: UUID?) {
         spaceMenu = nil
@@ -209,7 +147,8 @@ extension EditorController: AIPageProvider {
     }
 
     func pageText(_ pageID: UUID) -> String? {
-        guard let page = self.page(for: pageID), let text = page.string else { return nil }
+        guard let page = self.page(for: pageID) else { return nil }
+        guard let text = (page as? SpacedPDFPage)?.basePage?.string ?? page.string else { return nil }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty ? nil : t
     }

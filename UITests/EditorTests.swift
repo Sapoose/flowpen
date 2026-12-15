@@ -171,13 +171,37 @@ final class EditorTests: XCTestCase {
     func test4_InsertSpace() throws {
         element("tool-hand").tap()
         let before = totalPages()
-        point(0.5, 0.5).press(forDuration: 1.0)
+
+        // Insert: the page grows in place (one continuous page, no new page cards).
+        point(0.5, 0.45).press(forDuration: 1.0)
         XCTAssertTrue(element("space-medium").waitForExistence(timeout: 3), "Insert space menu did not appear")
         element("space-medium").tap()
-        sleep(2)
-        let after = totalPages()
-        XCTAssertGreaterThan(after, before, "Page count should grow after inserting space")
+        sleep(1)
+        XCTAssertEqual(totalPages(), before, "Inserting space must not add pages")
         shot("27-space")
+
+        // Long-press inside the new space offers "Remove space".
+        point(0.5, 0.52).press(forDuration: 1.0)
+        let remove = element("space-remove")
+        XCTAssertTrue(remove.waitForExistence(timeout: 3), "Long-press inside a space should offer Remove space")
+        remove.tap()
+        let confirm = element("confirmRemoveSpace")
+        if confirm.waitForExistence(timeout: 1) { confirm.tap() }
+        sleep(1)
+        XCTAssertEqual(totalPages(), before)
+
+        // Same spot is regular page content again; undo brings the space back.
+        point(0.5, 0.52).press(forDuration: 1.0)
+        XCTAssertTrue(element("space-medium").waitForExistence(timeout: 3), "Space should be gone after removal")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.03)).tap()   // dismiss menu
+        sleep(1)
+        let undo = element("undoButton")
+        XCTAssertTrue(undo.isEnabled, "Removing a space should be undoable")
+        undo.tap()
+        sleep(1)
+        point(0.5, 0.52).press(forDuration: 1.0)
+        XCTAssertTrue(element("space-remove").waitForExistence(timeout: 3), "Undo should restore the space")
+        XCTAssertEqual(app.state, .runningForeground)
     }
 
     func test5_DockLeft() throws {

@@ -15,69 +15,153 @@ struct AIRenderLive: Equatable {
     var question: String?
 }
 
-/// WKWebView running `Web/answer.html` (marked + KaTeX + canvas plotter). Self-scrolling;
-/// reports its content height so the floating card can size to fit.
-struct AIAnswerWebView: UIViewRepresentable {
-    var history: [AIRenderTurn]
-    var live: AIRenderLive
-    var compact: Bool
-    @Binding var contentHeight: CGFloat
+// MARK: - Warm web view pool
 
-    func makeCoordinator() -> Coordinator { Coordinator(height: $contentHeight) }
+/// Receives messages from answer.html and forwards them to whichever coordinator currently owns
+/// the web view. Also the navigation delegate: only the bundled page may load.
+@MainActor
+final class AIWebHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    weak var coordinator: AIAnswerWebView.Coordinator?
+    private(set) var ready = false
 
-    func makeUIView(context: Context) -> WKWebView {
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
+        if type == "ready" { ready = true }
+        coordinator?.handle(type: type, body: body)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        decisionHandler(navigationAction.request.url?.isFileURL == true ? .allow : .cancel)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        ready = false
+        coordinator?.didReset()
+        webView.reload()
+    }
+}
+
+/// Keeps one preloaded answer web view so the first answer opens instantly, and recycles the
+/// web view when an answer surface goes away.
+@MainActor
+enum AIWebPool {
+    private static let processPool = WKProcessPool()
+    private static var idle: (WKWebView, AIWebHost)?
+
+    /// Call when the editor opens (AIController does this when `provider` is set).
+    static func warm() {
+        guard idle == nil else { return }
+        idle = make()
+    }
+
+    static func take() -> (WKWebView, AIWebHost) {
+        if let pair = idle {
+            idle = nil
+            return pair
+        }
+        return make()
+    }
+
+    static func recycle(_ web: WKWebView, host: AIWebHost) {
+        host.coordinator = nil
+        web.removeFromSuperview()
+        guard idle == nil, host.ready else { return }
+        web.evaluateJavaScript("setThread([]);__fpRenderNow('', {});setCompact(false);scrollToBottom();",
+                               completionHandler: nil)
+        idle = (web, host)
+    }
+
+    static func drain() { idle = nil }
+
+    private static func make() -> (WKWebView, AIWebHost) {
+        let host = AIWebHost()
         let config = WKWebViewConfiguration()
+        config.processPool = processPool
         let controller = WKUserContentController()
-        controller.add(WeakScriptHandler(context.coordinator), name: "fp")
+        controller.add(WeakScriptHandler(host), name: "fp")
         config.userContentController = controller
         config.dataDetectorTypes = []
-        config.suppressesIncrementalRendering = false
 
-        let web = WKWebView(frame: .zero, configuration: config)
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 400), configuration: config)
         web.isOpaque = false
         web.backgroundColor = .clear
         web.scrollView.backgroundColor = .clear
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.scrollView.alwaysBounceHorizontal = false
         web.scrollView.showsHorizontalScrollIndicator = false
-        web.navigationDelegate = context.coordinator
+        web.navigationDelegate = host
         web.allowsLinkPreview = false
         web.accessibilityIdentifier = "aiAnswer"
         if #available(iOS 16.4, *) { web.isInspectable = TestMode.isUITest }
-        context.coordinator.web = web
 
         if let folder = Bundle.main.url(forResource: "Web", withExtension: nil) {
-            let page = folder.appendingPathComponent("answer.html")
-            web.loadFileURL(page, allowingReadAccessTo: folder)
+            web.loadFileURL(folder.appendingPathComponent("answer.html"), allowingReadAccessTo: folder)
         }
+        return (web, host)
+    }
+}
+
+// MARK: - Representable
+
+/// WKWebView running `Web/answer.html` (marked + KaTeX + canvas plotter, incremental rendering).
+/// Self-scrolling. Pass `contentHeight` only when the container sizes to content (floating card).
+struct AIAnswerWebView: UIViewRepresentable {
+    var history: [AIRenderTurn]
+    var live: AIRenderLive
+    var compact: Bool
+    var contentHeight: Binding<CGFloat>?
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let (web, host) = AIWebPool.take()
+        context.coordinator.attach(web: web, host: host)
+        context.coordinator.height = contentHeight
         context.coordinator.update(history: history, live: live, compact: compact)
         return web
     }
 
     func updateUIView(_ web: WKWebView, context: Context) {
-        context.coordinator.height = $contentHeight
+        context.coordinator.height = contentHeight
         context.coordinator.update(history: history, live: live, compact: compact)
     }
 
     static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
-        web.configuration.userContentController.removeScriptMessageHandler(forName: "fp")
+        coordinator.detach()
     }
 
     // MARK: Coordinator
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject {
         weak var web: WKWebView?
-        var height: Binding<CGFloat>
-        private var ready = false
+        private var host: AIWebHost?
+        var height: Binding<CGFloat>?
         private var sentHistory: [AIRenderTurn]?
         private var sentLive: AIRenderLive?
         private var sentCompact: Bool?
+        private var labelsSent = false
         private var pendingHistory: [AIRenderTurn] = []
         private var pendingLive = AIRenderLive(markdown: "", streaming: false, dim: false, question: nil)
         private var pendingCompact = false
 
-        init(height: Binding<CGFloat>) { self.height = height }
+        func attach(web: WKWebView, host: AIWebHost) {
+            self.web = web
+            self.host = host
+            host.coordinator = self
+        }
+
+        func detach() {
+            guard let web, let host else { return }
+            AIWebPool.recycle(web, host: host)
+            self.web = nil
+            self.host = nil
+        }
+
+        func didReset() {
+            sentHistory = nil; sentLive = nil; sentCompact = nil; labelsSent = false
+        }
 
         func update(history: [AIRenderTurn], live: AIRenderLive, compact: Bool) {
             pendingHistory = history
@@ -87,8 +171,12 @@ struct AIAnswerWebView: UIViewRepresentable {
         }
 
         private func flush() {
-            guard ready, let web else { return }
+            guard let web, host?.ready == true else { return }
             var js = ""
+            if !labelsSent {
+                labelsSent = true
+                js += "setLabels(\(Self.json(Self.labels)));setTheme(\(Self.json(Self.themePayload())));"
+            }
             if sentCompact != pendingCompact {
                 js += "setCompact(\(pendingCompact ? "true" : "false"));"
                 sentCompact = pendingCompact
@@ -107,18 +195,37 @@ struct AIAnswerWebView: UIViewRepresentable {
             if !js.isEmpty { web.evaluateJavaScript(js, completionHandler: nil) }
         }
 
+        func handle(type: String, body: [String: Any]) {
+            switch type {
+            case "ready":
+                didReset()
+                flush()
+            case "height":
+                guard let height, let v = (body["value"] as? NSNumber)?.doubleValue else { return }
+                let h = CGFloat(v)
+                if abs(height.wrappedValue - h) > 8 { height.wrappedValue = h }
+            case "link":
+                if let s = body["url"] as? String, let url = URL(string: s),
+                   ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                    UIApplication.shared.open(url)
+                }
+            default:
+                break
+            }
+        }
+
+        // MARK: Payloads
+
         static func json(_ value: Any) -> String {
             guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]),
                   let s = String(data: data, encoding: .utf8) else { return "null" }
             return s
         }
 
-        private func sendLabels() {
-            let labels = ["newBelow": AIL.t("New"),
-                          "graphPending": AIL.t("Drawing graph…"),
-                          "graphInvalid": AIL.t("This graph could not be drawn.")]
-            web?.evaluateJavaScript("setLabels(\(Self.json(labels)));", completionHandler: nil)
-            web?.evaluateJavaScript("setTheme(\(Self.json(Self.themePayload())));", completionHandler: nil)
+        static var labels: [String: String] {
+            ["newBelow": AIL.t("New"),
+             "graphPending": AIL.t("Drawing graph…"),
+             "graphInvalid": AIL.t("This graph could not be drawn.")]
         }
 
         /// Theme.swift tokens resolved for light and dark, as CSS custom properties.
@@ -153,44 +260,6 @@ struct AIAnswerWebView: UIViewRepresentable {
             guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
             func c(_ v: CGFloat) -> Int { Int((min(max(v, 0), 1) * 255).rounded()) }
             return String(format: "rgba(%d, %d, %d, %.3f)", c(r), c(g), c(b), Double(a))
-        }
-
-        // MARK: WKScriptMessageHandler
-
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
-            switch type {
-            case "ready":
-                ready = true
-                sentHistory = nil; sentLive = nil; sentCompact = nil
-                sendLabels()
-                flush()
-            case "height":
-                if let v = (body["value"] as? NSNumber)?.doubleValue {
-                    let h = CGFloat(v)
-                    if abs(height.wrappedValue - h) > 0.5 { height.wrappedValue = h }
-                }
-            case "link":
-                if let s = body["url"] as? String, let url = URL(string: s),
-                   ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
-                    UIApplication.shared.open(url)
-                }
-            default:
-                break
-            }
-        }
-
-        // MARK: WKNavigationDelegate
-
-        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
-                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            // Only the bundled page may load; links are routed through the "link" message.
-            decisionHandler(navigationAction.request.url?.isFileURL == true ? .allow : .cancel)
-        }
-
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            ready = false
-            webView.reload()
         }
     }
 }

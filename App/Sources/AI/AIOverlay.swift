@@ -159,8 +159,12 @@ struct AIOverlay: View {
             }
             .padding(14)
         }
-        .floatingChrome(radius: Theme.Radius.card)
-        .elevation(.high)
+        // floatingChrome look, but the shadow sits on a static shape so the animating chips
+        // don't force shadow re-rasterization.
+        .hairline(radius: Theme.Radius.card)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+            .fill(Theme.Colors.surfaceRaised)
+            .elevation(.high))
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
@@ -244,7 +248,7 @@ struct AISelectionOutline: View {
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .stroke(Self.cobalt,
                                     style: StrokeStyle(lineWidth: Theme.Line.aiOutline, dash: Theme.Line.aiDash,
-                                                       dashPhase: reduceMotion ? 0 : CGFloat(-t * 5)))
+                                                       dashPhase: 0))
                     )
                     .overlay(alignment: .topLeading) {
                         HStack(spacing: 3) {

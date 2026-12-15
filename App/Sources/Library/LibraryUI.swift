@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import PDFKit
 
 // MARK: - Localization helpers
 
@@ -116,14 +117,124 @@ struct BookCover: View {
     }
 }
 
-/// Cover for a notebook.
-struct TileCover: View {
+// MARK: - First-page cache
+
+enum CoverCache {
+    private static let cache: NSCache<NSUUID, UIImage> = {
+        let c = NSCache<NSUUID, UIImage>()
+        c.countLimit = 300
+        return c
+    }()
+
+    static func cached(_ id: UUID) -> UIImage? { cache.object(forKey: id as NSUUID) }
+    static func invalidate(_ id: UUID) { cache.removeObject(forKey: id as NSUUID) }
+
+    /// Loads cover.jpg off the main thread; regenerates it at ~600 px tall from the PDF when it is smaller.
+    static func load(id: UUID, coverURL: URL, pdfURL: URL) async -> UIImage? {
+        if let hit = cached(id) { return hit }
+        let image: UIImage? = await Task.detached(priority: .utility) {
+            var img = UIImage(contentsOfFile: coverURL.path)
+            let pixelHeight = (img?.size.height ?? 0) * (img?.scale ?? 1)
+            if img == nil || pixelHeight < 500 {
+                if let page = PDFDocument(url: pdfURL)?.page(at: 0) {
+                    let fresh = page.thumbnail(of: CGSize(width: 450, height: 600), for: .cropBox)
+                    try? fresh.jpegData(compressionQuality: 0.85)?.write(to: coverURL, options: .atomic)
+                    img = fresh
+                }
+            }
+            return img?.preparingForDisplay() ?? img
+        }.value
+        if let image { cache.setObject(image, forKey: id as NSUUID) }
+        return image
+    }
+}
+
+// MARK: - First-page tile
+
+/// First page on paper, 1 pt rule border, cloth-colour spine band, symbol badge, mono page-count label.
+struct PageCover: View {
     let notebook: Notebook
     var showsBadge = true
 
+    @State private var page: UIImage?
+
+    private let paper = Color(hex: 0xFFFEFA)
+
     var body: some View {
-        BookCover(color: notebook.color, symbol: notebook.symbol,
-                  pageCount: showsBadge ? notebook.pageCount : nil)
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 3, bottomLeadingRadius: 3,
+                                           bottomTrailingRadius: 5, topTrailingRadius: 5,
+                                           style: .continuous)
+        GeometryReader { geo in
+            let spine = max(8, geo.size.width * 0.056)
+            ZStack(alignment: .topLeading) {
+                paper
+                if let page {
+                    Image(uiImage: page)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+                        .clipped()
+                        .transition(.opacity)
+                }
+                notebook.color.fill.frame(width: spine)
+                notebook.color.onFill.opacity(0.22).frame(width: 1).offset(x: spine - 1)
+
+                // symbol badge at the foot of the spine
+                Image(systemName: notebook.symbol)
+                    .font(.system(size: geo.size.width * 0.1, weight: .regular))
+                    .foregroundStyle(notebook.color.onFill)
+                    .frame(width: geo.size.width * 0.17, height: geo.size.width * 0.17)
+                    .background(notebook.color.spine,
+                                in: UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 0,
+                                                           bottomTrailingRadius: 0, topTrailingRadius: 4,
+                                                           style: .continuous))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+
+                if showsBadge {
+                    Text(String(localized: "\(notebook.pageCount) pp", table: "Library"))
+                        .font(Theme.Font.eyebrow)
+                        .textCase(.uppercase)
+                        .tracking(0.8)
+                        .foregroundStyle(Theme.Colors.textPrimary)
+                        .padding(.horizontal, 6)
+                        .frame(height: 20)
+                        .background(paper, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .strokeBorder(Color(hex: 0xD6CDBA), lineWidth: 1))
+                        .padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Theme.Colors.pageEdge, lineWidth: 1))
+        }
+        .aspectRatio(3.0 / 4.0, contentMode: .fit)
+        .elevation(.low)
+        .task(id: notebook.id) {
+            if let hit = CoverCache.cached(notebook.id) { page = hit; return }
+            let store = LibraryStore.shared
+            let img = await CoverCache.load(id: notebook.id,
+                                            coverURL: store.coverURL(for: notebook.id),
+                                            pdfURL: store.pdfURL(for: notebook.id))
+            withAnimation(Theme.Motion.fade) { page = img }
+        }
+    }
+}
+
+/// Notebook cover in the user's chosen style (first page by default, or book cloth).
+struct TileCover: View {
+    let notebook: Notebook
+    var showsBadge = true
+    @AppStorage("libraryCoverStyle") private var style = "pages"
+
+    var body: some View {
+        if style == "covers" {
+            BookCover(color: notebook.color, symbol: notebook.symbol,
+                      pageCount: showsBadge ? notebook.pageCount : nil)
+        } else {
+            PageCover(notebook: notebook, showsBadge: showsBadge)
+        }
     }
 }
 

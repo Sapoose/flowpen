@@ -77,6 +77,24 @@ enum PDFExporter {
             UIRectFill(CGRect(origin: .zero, size: size))
             drawInk(ref.id, size: size, inkFolder: inkFolder)
 
+        case .pdfSpaced(let index, let crop, let spaces):
+            // One continuous page with blank solution space (Editor's SpacedLayout draws it).
+            guard let page = doc?.page(at: index), page.rotation % 360 == 0, let cgPage = page.pageRef else {
+                drawPage(PageRef(id: ref.id, kind: .pdf(index: index, crop: crop)),
+                         doc: doc, inkFolder: inkFolder, ctx: ctx)
+                return
+            }
+            let layout = SpacedLayout(base: crop?.cgRect ?? page.bounds(for: .cropBox), spaces: spaces)
+            let size = layout.size
+            ctx.beginPage(withBounds: CGRect(origin: .zero, size: size), pageInfo: [:])
+            let cg = ctx.cgContext
+            cg.saveGState()
+            cg.translateBy(x: 0, y: size.height)
+            cg.scaleBy(x: 1, y: -1)
+            layout.draw(cgPage: cgPage, in: cg)
+            cg.restoreGState()
+            drawInk(ref.id, size: size, inkFolder: inkFolder)
+
         case .pdf(let index, let crop):
             guard let page = doc?.page(at: index) else {
                 let size = CGSize(width: 612, height: 792)

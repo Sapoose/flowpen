@@ -12,6 +12,10 @@ struct SpaceMenuRequest: Identifiable, Equatable {
     let overlayY: CGFloat
     /// Press location in the EditorView root coordinate space.
     let point: CGPoint
+    /// Inserted space under the press (long-press inside a space → "Remove space").
+    var spaceID: UUID? = nil
+    /// False on rotated pages (insert-space unsupported there).
+    var canInsert: Bool = true
 }
 
 enum SpaceSize: String, CaseIterable, Identifiable {
@@ -111,8 +115,12 @@ final class EditorController: NSObject, ObservableObject {
     var observers: [NSObjectProtocol] = []
     var cancellables = Set<AnyCancellable>()
     private var lastAppliedSideMargin: CGFloat = -1
-    /// Solution-space blocks inserted this session whose corner label hasn't been shown yet.
+    /// Inserted spaces (InsertedSpace.id) whose corner label hasn't been shown yet.
     var freshSpaceIDs: Set<UUID> = []
+    /// Long-press "Remove space" on a space that contains ink → confirm first.
+    @Published var pendingSpaceRemoval: SpaceMenuRequest?
+    /// Live whole-stroke eraser session.
+    var eraseSession: StrokeEraseSession?
     /// Extra top content inset so the first page starts below the top bar / top-docked toolbar.
     var useTopInset = true
 
@@ -151,7 +159,7 @@ final class EditorController: NSObject, ObservableObject {
         v.autoScales = true
         v.displaysPageBreaks = true
         v.pageShadowsEnabled = true
-        v.pageBreakMargins = UIEdgeInsets(top: 8, left: 32, bottom: 8, right: 32)
+        v.pageBreakMargins = UIEdgeInsets(top: 5, left: 32, bottom: 5, right: 32)
         v.backgroundColor = UIColor(Theme.Colors.canvas)
         v.isInMarkupMode = true                   // overlays (PencilKit) get Pencil touches
         v.accessibilityIdentifier = "pdfView"
@@ -223,7 +231,7 @@ final class EditorController: NSObject, ObservableObject {
         let side = max(28, (w - 900) / 2)
         if abs(lastAppliedSideMargin - side) > 0.5 {
             lastAppliedSideMargin = side
-            pdfView.pageBreakMargins = UIEdgeInsets(top: 8, left: side, bottom: 8, right: side)
+            pdfView.pageBreakMargins = UIEdgeInsets(top: 5, left: side, bottom: 5, right: side)
             pdfView.layoutDocumentView()
             // Re-run size-to-fit so the new margins are respected (otherwise the first page
             // keeps the pre-margin scale and looks zoomed in / off-centre).
@@ -329,6 +337,11 @@ final class EditorController: NSObject, ObservableObject {
             return Self.blankPage(width: 612, height: 792)
         case .blank(let w, let h):
             return Self.blankPage(width: CGFloat(w), height: CGFloat(h))
+        case .pdfSpaced(let index, let crop, let spaces):
+            guard let src = sourceDocument?.page(at: index) else { return Self.blankPage(width: 612, height: 792) }
+            if let p = SpacedPDFPage.make(base: src, crop: crop?.cgRect, spaces: spaces) { return p }
+            // Rotated / unusable page: show it without the spaces rather than failing.
+            return makePage(for: PageRef(id: ref.id, kind: .pdf(index: index, crop: crop)))
         }
     }
 
@@ -389,7 +402,7 @@ final class EditorController: NSObject, ObservableObject {
 
     /// Replaces `meta.pages[range]` with `newRefs` by editing the live PDFDocument in place
     /// (O(changed pages) page creation; id maps refreshed). Falls back to a full rebuild if needed.
-    func replacePages(_ range: Range<Int>, with newRefs: [PageRef]) {
+    func replacePages(_ range: Range<Int>, with newRefs: [PageRef], recreate: Set<UUID> = []) {
         guard let doc = pdfView.document, doc.pageCount == pages.count,
               range.lowerBound >= 0, range.upperBound <= meta.pages.count else {
             meta.pages.replaceSubrange(range, with: newRefs)
@@ -407,17 +420,20 @@ final class EditorController: NSObject, ObservableObject {
             if dirty.contains(id) { forceSave(id) }
             if let o = overlays.removeValue(forKey: id) {
                 o.loadToken?.cancel()
-                sharedUndo.removeAllActions(withTarget: o.canvas)
+                retireCanvasUndo(o.canvas)
                 o.canvas.delegate = nil
             }
             overlayLRU.removeAll { $0 == id }
             displayed.remove(id)
             thumbnails.invalidate(id)
         }
+        for id in recreate { thumbnails.invalidate(id) }
 
         // Keep pages that survive (same id), create only the new ones.
         var reused: [UUID: PDFPage] = [:]
-        for i in range where keptIDs.contains(meta.pages[i].id) { reused[meta.pages[i].id] = pages[i] }
+        for i in range where keptIDs.contains(meta.pages[i].id) && !recreate.contains(meta.pages[i].id) {
+            reused[meta.pages[i].id] = pages[i]
+        }
         for i in range.reversed() { doc.removePage(at: i) }
         var newPages: [PDFPage] = []
         for (offset, ref) in newRefs.enumerated() {
@@ -481,16 +497,16 @@ final class EditorController: NSObject, ObservableObject {
         }
         let o = PageOverlayView(pageID: id, undoManager: sharedUndo)
         o.canvas.delegate = self
-        configure(o.canvas, tool: tools.pkTool)
+        o.strokeEraser.addTarget(self, action: #selector(handleStrokeErase(_:)))
+        configure(o, tool: tools.pkTool)
         o.markerScale = 1 / max(pdfView.scaleFactor, 0.05)
         o.onMarkerTap = { [weak self] threadID in self?.ai?.open(threadID: threadID) }
         overlays[id] = o
         touch(id)
         loadDrawing(into: o)
         refreshMarkers(on: o)
-        if let i = indexByID[id], i < meta.pages.count, case .blank = meta.pages[i].kind {
-            o.showSolutionSpaceDecor(label: freshSpaceIDs.remove(id) != nil)
-        }
+        applySpaceDecor(to: o)
+        applyCanvasScale(o)
         evictIfNeeded(keep: id)
         return o
     }
@@ -510,7 +526,7 @@ final class EditorController: NSObject, ObservableObject {
         if !o.isLoaded, !dirty.contains(o.pageID) { o.loadToken?.cancel() }
         saveIfDirty(o.pageID)
         let screen = container.window?.screen.scale ?? 2
-        if o.canvas.contentScaleFactor != screen { o.canvas.contentScaleFactor = screen }
+        Self.setContentScale(o.canvas, screen)
         evictIfNeeded()
     }
 
@@ -525,13 +541,27 @@ final class EditorController: NSObject, ObservableObject {
         return o.superview == nil
     }
 
-    private func dropOverlay(_ id: UUID) {
+    func dropOverlay(_ id: UUID) {
         if let o = overlays.removeValue(forKey: id) {
             o.loadToken?.cancel()
-            sharedUndo.removeAllActions(withTarget: o.canvas)
+            retireCanvasUndo(o.canvas)
             o.canvas.delegate = nil
         }
         overlayLRU.removeAll { $0 == id }
+        displayed.remove(id)
+    }
+
+    /// Removes a released canvas's undo actions. Deferred (canvas kept alive until then) so it never
+    /// mutates the undo stack while an undo/redo is running.
+    func retireCanvasUndo(_ canvas: InkCanvasView) {
+        if sharedUndo.isUndoing || sharedUndo.isRedoing {
+            DispatchQueue.main.async { [weak self] in
+                self?.sharedUndo.removeAllActions(withTarget: canvas)
+                self?.updateUndoState()
+            }
+        } else {
+            sharedUndo.removeAllActions(withTarget: canvas)
+        }
     }
 
     private func evictIfNeeded(keep: UUID? = nil) {
@@ -562,6 +592,7 @@ final class EditorController: NSObject, ObservableObject {
                 o.canvas.drawing = merged
                 o.canvas.isLoadingDrawing = false
             }
+            o.canvas.lastStrokeCount = o.canvas.drawing.strokes.count
             o.isLoaded = true
             o.loadToken = nil
             if !existing.strokes.isEmpty {
@@ -571,19 +602,30 @@ final class EditorController: NSObject, ObservableObject {
         }
     }
 
-    func configure(_ canvas: InkCanvasView, tool: PKTool) {
+    /// Whole-stroke eraser runs our own preview eraser instead of PencilKit's `.vector` eraser.
+    var isStrokeEraserActive: Bool { tools.tool == .eraser && tools.eraserMode == .stroke }
+
+    func configure(_ o: PageOverlayView, tool: PKTool) {
+        let canvas = o.canvas
         canvas.tool = tool
-        let drawing = tools.isDrawingTool
+        let strokeEraser = isStrokeEraserActive
+        let drawing = tools.isDrawingTool && !strokeEraser
         if canvas.isUserInteractionEnabled != drawing { canvas.isUserInteractionEnabled = drawing }
         let policy: PKCanvasViewDrawingPolicy = (TestMode.isUITest && drawing) ? .anyInput : .pencilOnly
         if canvas.drawingPolicy != policy { canvas.drawingPolicy = policy }
+        o.capturesTouches = strokeEraser
+        o.strokeEraser.isEnabled = strokeEraser
+        var types = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        if TestMode.isUITest { types.append(NSNumber(value: UITouch.TouchType.direct.rawValue)) }
+        o.strokeEraser.allowedTouchTypes = types
     }
 
     // MARK: - Tools
 
     func applyTool() {
         let pk = tools.pkTool
-        for o in overlays.values { configure(o.canvas, tool: pk) }
+        if eraseSession != nil, !isStrokeEraserActive { cancelEraseSession() }
+        for o in overlays.values { configure(o, tool: pk) }
         if tools.tool != .eraser { pendingAutoReturn = false }
         updateLassoView()
         if spaceMenu != nil { spaceMenu = nil }
@@ -624,7 +666,14 @@ final class EditorController: NSObject, ObservableObject {
     // MARK: - Ink changes & saving
 
     func drawingDidChange(_ canvas: PKCanvasView) {
-        guard let c = canvas as? InkCanvasView, !c.isLoadingDrawing, let id = c.pageID else { return }
+        guard let c = canvas as? InkCanvasView, let id = c.pageID else { return }
+        if c.isLoadingDrawing { c.lastStrokeCount = c.drawing.strokes.count; return }
+        if c.isProgrammaticChange { return }
+        if c.drawing.strokes.count == c.lastStrokeCount + 1,
+           tools.tool == .pen || tools.tool == .highlighter {
+            smoothLastStroke(c)
+        }
+        c.lastStrokeCount = c.drawing.strokes.count
         dirty.insert(id)
         thumbnails.invalidate(id)
         scheduleSave()
@@ -642,6 +691,7 @@ final class EditorController: NSObject, ObservableObject {
 
     func saveIfDirty(_ id: UUID) {
         guard dirty.contains(id), let o = overlays[id], o.isLoaded else { return }
+        if eraseSession?.pageID == id { return }   // canvas shows the eraser preview; save after lift
         dirty.remove(id)
         ink.write(o.canvas.drawing, for: id)          // value copy; encoded on the ink queue
         thumbnails.invalidate(id)
@@ -689,6 +739,7 @@ final class EditorController: NSObject, ObservableObject {
 
     /// Current drawing of a page: live canvas if loaded, otherwise from disk.
     func currentDrawing(for id: UUID) -> PKDrawing {
+        if let session = eraseSession, session.pageID == id { return session.original }
         if let o = overlays[id], o.isLoaded { return o.canvas.drawing }
         let disk = ink.loadSync(id) ?? PKDrawing()
         if let o = overlays[id], !o.canvas.drawing.strokes.isEmpty { return disk.appending(o.canvas.drawing) }
@@ -734,7 +785,14 @@ final class EditorController: NSObject, ObservableObject {
         let budget: CGFloat = 12_000_000                  // ~48 MB of backing pixels max
         let maxScale = max(screen, sqrt(budget / area))
         let s = min(screen * zoom, maxScale)
-        if abs(o.canvas.contentScaleFactor - s) > 0.01 { o.canvas.contentScaleFactor = s }
+        if abs(o.canvas.contentScaleFactor - s) > 0.01 { Self.setContentScale(o.canvas, s) }
+    }
+
+    /// PencilKit renders through internal subviews/layers; set the scale on the whole subtree.
+    static func setContentScale(_ view: UIView, _ scale: CGFloat) {
+        if abs(view.contentScaleFactor - scale) > 0.01 { view.contentScaleFactor = scale }
+        view.layer.shouldRasterize = false
+        for sub in view.subviews { setContentScale(sub, scale) }
     }
 
     // MARK: - Long press → insert space menu
@@ -742,8 +800,7 @@ final class EditorController: NSObject, ObservableObject {
     @objc func handleLongPress(_ g: UILongPressGestureRecognizer) {
         guard g.state == .began else { return }
         let pt = g.location(in: pdfView)
-        guard let page = pdfView.page(for: pt, nearest: false), let id = pageID(for: page),
-              page.rotation % 360 == 0 else { return }       // insert-space unsupported on rotated pages
+        guard let page = pdfView.page(for: pt, nearest: false), let id = pageID(for: page) else { return }
         let pp = pdfView.convert(pt, to: page)
         let box = page.bounds(for: .cropBox)
         let y = box.maxY - pp.y
@@ -751,7 +808,9 @@ final class EditorController: NSObject, ObservableObject {
         let win = pdfView.convert(pt, to: nil)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         spaceMenu = SpaceMenuRequest(pageID: id, overlayY: y,
-                                     point: CGPoint(x: win.x - rootOriginInWindow.x, y: win.y - rootOriginInWindow.y))
+                                     point: CGPoint(x: win.x - rootOriginInWindow.x, y: win.y - rootOriginInWindow.y),
+                                     spaceID: space(at: y, on: id)?.id,
+                                     canInsert: page.rotation % 360 == 0)
     }
 
     func longPressShouldBegin() -> Bool {

@@ -37,6 +37,7 @@ struct LibraryView: View {
     @State private var exportProgress = 0.0
     @State private var exportError: String?
 
+    @AppStorage("libraryCoverStyle") private var coverStyle = "pages"
     @AppStorage("extraFolders") private var extraFoldersRaw = ""
 
     private var filter: LibraryFilter { selection ?? .all }
@@ -135,6 +136,7 @@ struct LibraryView: View {
                 if let nb = deleting {
                     UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
                     withAnimation(Theme.Motion.smooth) { store.delete(nb.id) }
+                    CoverCache.invalidate(nb.id)
                 }
                 deleting = nil
             } label: { L("Delete") }
@@ -297,7 +299,16 @@ struct LibraryView: View {
             .padding(.leading, -12)
             Spacer()
             Menu {
-                Button {} label: { LLabel("Recently opened", "checkmark") }
+                Section {
+                    Button {} label: { LLabel("Recently opened", "checkmark") }
+                }
+                Picker(selection: $coverStyle) {
+                    LLabel("Pages", "doc.text").tag("pages")
+                    LLabel("Covers", "book.closed").tag("covers")
+                } label: {
+                    L("View")
+                }
+                .pickerStyle(.inline)
             } label: {
                 Image(systemName: "arrow.up.arrow.down")
                     .font(.system(size: 20, weight: .regular))

@@ -61,6 +61,16 @@
         }
       }
     },
+    "Cancel": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vazgeç"
+          }
+        }
+      }
+    },
     "Clear": {
       "localizations": {
         "tr": {
@@ -147,6 +157,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Boş sayfa ekle"
+          }
+        }
+      }
+    },
+    "Insert space": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alan ekle"
           }
         }
       }
@@ -301,12 +321,52 @@
         }
       }
     },
+    "Remove": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kaldır"
+          }
+        }
+      }
+    },
+    "Remove space": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alanı kaldır"
+          }
+        }
+      }
+    },
+    "Remove this space?": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu alan kaldırılsın mı?"
+          }
+        }
+      }
+    },
     "Return to pen": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Kalemine dön"
+          }
+        }
+      }
+    },
+    "SOLUTION SPACE": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ÇÖZÜM ALANI"
           }
         }
       }
@@ -361,22 +421,22 @@
         }
       }
     },
+    "The ink inside this space will be deleted.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu alandaki çizimler silinecek."
+          }
+        }
+      }
+    },
     "Undo": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Geri al"
-          }
-        }
-      }
-    },
-    "SOLUTION SPACE": {
-      "localizations": {
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ÇÖZÜM ALANI"
           }
         }
       }

@@ -34,7 +34,8 @@ extension View {
 
 /// Crop thumbnail loaded asynchronously through the controller's thumbnail cache.
 struct AIThumbnail: View {
-    @ObservedObject var controller: AIController
+    /// Not observed: rows must not re-render on unrelated controller changes.
+    let controller: AIController
     let thread: AIThread
     let side: CGFloat
     let radius: CGFloat
