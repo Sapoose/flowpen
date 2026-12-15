@@ -14,6 +14,11 @@ extension EditorController {
         guard idx >= 0, idx < meta.pages.count, idx < pages.count else { return }
         let w = displayedSize(pages[idx]).width
         let ref = PageRef(id: UUID(), kind: .blank(width: Double(w), height: Double(w * 297 / 210)))
+        // Copy the paper of the page it follows (blank page), else the notebook default.
+        var styles = meta.pageStyles ?? [:]
+        let prev = meta.pages[idx]
+        if case .blank = prev.kind { styles[ref.id.uuidString] = PaperStyle.of(pageID: prev.id, meta: meta, extras: extras).rawValue }
+        meta.pageStyles = styles.isEmpty ? meta.pageStyles : styles
         replacePages((idx + 1)..<(idx + 1), with: [ref])
         persistMeta()
         DispatchQueue.main.async { [weak self] in self?.goToPage(idx + 1) }

@@ -187,6 +187,7 @@ struct LibraryView: View {
         .opacity(appeared ? 1 : 0)
         .task {
             withAnimation(.easeOut(duration: 0.18)) { appeared = true }
+            Task.detached(priority: .utility) { TempFiles.purgeOld() }
             // Let the first frame settle before presenting the one-time welcome.
             try? await Task.sleep(nanoseconds: 350_000_000)
             if shouldShowOnboarding { showOnboarding = true }
@@ -284,7 +285,10 @@ struct LibraryView: View {
                         importURLs(incoming.files, folder: dest.isEmpty ? nil : dest)
                         self.incoming = nil
                     },
-                    onCancel: { self.incoming = nil })
+                    onCancel: {
+                        incoming.files.forEach { TempFiles.cleanup($0) }
+                        self.incoming = nil
+                    })
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if selecting { selectionBar.transition(.move(edge: .bottom).combined(with: .opacity)) }

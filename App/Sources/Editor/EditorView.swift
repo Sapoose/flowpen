@@ -47,14 +47,12 @@ struct EditorView: View {
                                   onDismiss: { editor.spaceMenu = nil })
                 }
 
-                if let space = editor.activeSpace, !editor.isScrolling {
-                    SpaceControls(editor: editor, space: space)
-                        .transition(.opacity)
+                if let space = editor.activeSpace {
+                    FloatingSpaceControls(editor: editor, floating: editor.floating, space: space)
                 }
 
-                if let sel = editor.lassoSelection, let rect = sel.rootRect, !editor.isScrolling {
-                    LassoActionStrip(editor: editor, selection: sel, rect: rect, rootSize: geo.size)
-                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                if let sel = editor.lassoSelection {
+                    FloatingLassoStrip(editor: editor, floating: editor.floating, selection: sel, rootSize: geo.size)
                 }
 
                 if let gap = editor.gapPlus {
@@ -429,7 +427,7 @@ struct EditorView: View {
             }
             .accessibilityIdentifier("renameNotebook")
             Button {
-                editor.insertPage(after: editor.currentIndex, template: prefs.lastTemplate)
+                editor.insertBlankPageAfterCurrent()
             } label: {
                 Label { Text("Insert blank page", tableName: "Editor") } icon: { Image(systemName: "doc.badge.plus") }
             }
@@ -466,6 +464,7 @@ struct EditorView: View {
             Button {
                 endEditing()
                 editor.activeSidePanel = nil
+                editor.saveAllAndFlush()          // backup / export may run from Settings
                 // Presented by UIKit from the top view controller once the menu has finished
                 // dismissing (retries while a presentation/dismissal is in progress).
                 editor.presentSettings()
@@ -602,5 +601,34 @@ struct BubbleWidthKey: PreferenceKey {
     static var defaultValue: [String: CGFloat] = [:]
     static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
         value.merge(nextValue()) { $1 }
+    }
+}
+
+/// Lasso strip observing only the floating geometry model (scrolling doesn't re-render the editor).
+private struct FloatingLassoStrip: View {
+    @ObservedObject var editor: EditorController
+    @ObservedObject var floating: FloatingControlsModel
+    let selection: LassoSelection
+    let rootSize: CGSize
+
+    var body: some View {
+        if let rect = floating.lassoRect, !floating.isMoving {
+            LassoActionStrip(editor: editor, selection: selection, rect: rect, rootSize: rootSize)
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+        }
+    }
+}
+
+/// Space controls observing only the floating geometry model.
+private struct FloatingSpaceControls: View {
+    @ObservedObject var editor: EditorController
+    @ObservedObject var floating: FloatingControlsModel
+    let space: ActiveSpace
+
+    var body: some View {
+        if let rect = floating.spaceRect, !floating.isMoving {
+            SpaceControls(editor: editor, space: space, rootRect: rect, scale: floating.spaceScale)
+                .transition(.opacity)
+        }
     }
 }

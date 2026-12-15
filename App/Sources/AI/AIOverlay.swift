@@ -8,6 +8,8 @@ struct AIOverlay: View {
     @ObservedObject var controller: AIController
 
     @StateObject private var dictation = AIDictation()
+    /// Moves page-anchored AI layers only when the viewport changes (no always-on timers).
+    @StateObject private var tracker = AIViewportTracker()
     @State private var askText = ""
     /// "Fix": editing what the AI read in the selection.
     @State private var fixingReading = false
@@ -39,16 +41,16 @@ struct AIOverlay: View {
 
                 if let sel = controller.selection,
                    controller.chipsVisible || controller.answerVisible {
-                    AISelectionOutline(controller: controller, selection: sel, bounds: geo.size)
+                    AISelectionOutline(controller: controller, selection: sel, bounds: geo.size, tracker: tracker)
                         .allowsHitTesting(false)
                         // New selection → fresh view, so the full-page scan replays.
                         .id(controller.chipsGeneration)
                 }
 
                 // AI notes on the page (not ink) and the line-check pins.
-                AIPageNotesLayer(controller: controller, bounds: geo.size)
+                AIPageNotesLayer(controller: controller, tracker: tracker, bounds: geo.size)
                 if controller.answerVisible && !controller.checkPins.isEmpty {
-                    AICheckPinsLayer(controller: controller, bounds: geo.size)
+                    AICheckPinsLayer(controller: controller, tracker: tracker, bounds: geo.size)
                 }
 
                 if controller.chipsVisible {
@@ -79,7 +81,14 @@ struct AIOverlay: View {
             .animation(Theme.Motion.smooth, value: offlineBannerVisible)
             .animation(Theme.Motion.smooth, value: controller.historyPresented)
         }
-        .onAppear { if controller.isOffline { showOfflineBanner() } }
+        .onAppear {
+            if controller.isOffline { showOfflineBanner() }
+            startTracker()
+        }
+        .onDisappear { tracker.stop() }
+        .onChange(of: controller.selection) { _ in tracker.poke() }
+        .onChange(of: controller.checkPins) { _ in tracker.poke() }
+        .onChange(of: controller.threads) { _ in tracker.poke() }
         .onChange(of: controller.isOffline) { offline in
             if offline { showOfflineBanner() } else { hideOfflineBanner() }
         }
@@ -113,6 +122,25 @@ struct AIOverlay: View {
         .overlay(alignment: .leading) { AIHairline(vertical: true) }
         .offset(x: size.width - w, y: top)
         .transition(.move(edge: .trailing))
+    }
+
+    /// Probes: the selection, the first check pin and one 100 pt square per page with notes.
+    /// A change in any of them (scroll, zoom, rotation) bumps the tracker's version.
+    private func startTracker() {
+        tracker.start { [weak controller] in
+            guard let c = controller, let p = c.provider else { return [] }
+            var rects: [CGRect] = []
+            if let sel = c.selection, c.chipsVisible || c.answerVisible {
+                rects.append(p.rectOnScreen(pageID: sel.pageID, region: sel.region) ?? .null)
+            }
+            if c.answerVisible, let pin = c.checkPins.first {
+                rects.append(p.rectOnScreen(pageID: pin.pageID, region: pin.rect) ?? .null)
+            }
+            for page in c.notePageIDs {
+                rects.append(p.rectOnScreen(pageID: page, region: CGRect(x: 0, y: 0, width: 100, height: 100)) ?? .null)
+            }
+            return rects
+        }
     }
 
     private func showOfflineBanner() {
@@ -423,11 +451,26 @@ struct AISelectionOutline: View {
     let selection: AISelection
     /// Overlay size (the visible area), to scan only the visible part of the page.
     var bounds: CGSize = .zero
+    @ObservedObject var tracker: AIViewportTracker
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var start = Date()
+    @State private var scanDone = false
+
+    init(controller: AIController, selection: AISelection, bounds: CGSize, tracker: AIViewportTracker) {
+        self.controller = controller
+        self.selection = selection
+        self.bounds = bounds
+        self.tracker = tracker
+        self._status = ObservedObject(wrappedValue: controller.status)
+    }
+
+    @ObservedObject private var status: AIAnswerStatus
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: false)) { ctx in
+        let _ = tracker.version   // follow scroll/zoom only when the viewport actually moved
+        // Animate only while breathing (thinking) or during the full-page scan; static otherwise.
+        let animating = (status.phase == .thinking && !reduceMotion) || (selection.isFullPage && !scanDone)
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animating)) { ctx in
             if let r = controller.provider?.rectOnScreen(pageID: selection.pageID, region: selection.region) {
                 let t = ctx.date.timeIntervalSinceReferenceDate
                 let thinking = controller.phase == .thinking
@@ -440,6 +483,10 @@ struct AISelectionOutline: View {
                     rectOnly(r.insetBy(dx: -10, dy: -10)).opacity(breathe)
                 }
             }
+        }
+        .onAppear {
+            guard selection.isFullPage else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { scanDone = true }
         }
     }
 

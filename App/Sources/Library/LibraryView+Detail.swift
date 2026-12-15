@@ -34,10 +34,9 @@ extension LibraryView {
         .scrollDismissesKeyboard(.interactively)
         .background(Theme.Colors.bg.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .dropDestination(for: URL.self) { urls, _ in
-            let pdfs = urls.filter { $0.pathExtension.lowercased() == "pdf" }
-            guard !pdfs.isEmpty else { return false }
-            importURLs(pdfs, folder: currentFolderName)
+        .dropDestination(for: DroppedPDF.self) { items, _ in
+            guard !items.isEmpty else { return false }
+            importURLs(items.map(\.url), folder: currentFolderName)
             return true
         } isTargeted: { targeted in
             withAnimation(Theme.Motion.fade) { dropTargeted = targeted }

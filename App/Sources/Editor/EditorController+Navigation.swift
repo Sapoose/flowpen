@@ -86,6 +86,8 @@ extension EditorController {
         redoTap.cancelsTouchesInView = false
         container.addGestureRecognizer(redoTap)
         undoTap.require(toFail: redoTap)
+        undoTapRecognizer = undoTap
+        redoTapRecognizer = redoTap
 
         let gap = UITapGestureRecognizer(target: self, action: #selector(handleGapTap(_:)))
         gap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
@@ -93,6 +95,13 @@ extension EditorController {
         gap.cancelsTouchesInView = false
         pdfView.addGestureRecognizer(gap)
         gapTapRecognizer = gap
+    }
+
+    /// No undo/redo taps while the Pencil writes (or just lifted): resting palms would otherwise
+    /// abandon the current stroke.
+    func multiFingerTapAllowed() -> Bool {
+        if overlays.values.contains(where: { $0.inkView?.isInGesture == true }) { return false }
+        return CACurrentMediaTime() - InkPageView.lastPencilActivity > 0.5
     }
 
     @objc func handleTwoFingerTap(_ g: UITapGestureRecognizer) {

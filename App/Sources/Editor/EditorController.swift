@@ -45,7 +45,7 @@ enum EditorSidePanel: String {
 
 /// Short bottom toast after destructive actions / gesture undo.
 enum EditorToast: Equatable {
-    case erased, spaceRemoved, undone, redone, savedToPocket
+    case erased, spaceRemoved, undone, redone, savedToPocket, cantUndo
     var undoable: Bool { self == .erased || self == .spaceRemoved }
 }
 
@@ -58,25 +58,47 @@ struct GapPlusRequest: Identifiable, Equatable {
     let point: CGPoint
 }
 
-/// Current lasso selection (drives the action strip).
+/// Current lasso selection (drives the action strip). Its on-screen rect lives in
+/// `FloatingControlsModel` so scrolling never re-renders the whole editor.
 struct LassoSelection: Equatable {
     let pageID: UUID
     /// Selection bounds in page overlay coordinates.
     let pageRect: CGRect
-    /// Same rect in the EditorView root space (nil when off screen).
-    var rootRect: CGRect?
 }
 
 /// Solution space whose controls (paper picker, resize handle) are shown.
 struct ActiveSpace: Equatable {
     let pageID: UUID
     let spaceID: UUID
-    /// Space rect in the EditorView root space.
-    var rootRect: CGRect
-    /// Root-space points per page point (for the resize preview).
-    var scale: CGFloat
     var height: CGFloat
     var paper: PaperStyle
+}
+
+/// Screen geometry of the floating selection controls, observed only by those controls.
+@MainActor
+final class FloatingControlsModel: ObservableObject {
+    /// Lasso selection rect in the EditorView root space (nil = off screen).
+    @Published var lassoRect: CGRect?
+    /// Active space rect in root space and root points per page point.
+    @Published var spaceRect: CGRect?
+    @Published var spaceScale: CGFloat = 1
+    /// True while the page scrolls / zooms (controls hidden, positions not updated).
+    @Published var isMoving = false
+}
+
+extension InkDrawing {
+    /// Same strokes (ids, order) at the same place (bounds within 0.5 pt). Tolerates the storage
+    /// simplification, so it can tell whether an undo snapshot still matches the page.
+    func structurallyMatches(_ other: InkDrawing) -> Bool {
+        guard strokes.count == other.strokes.count else { return false }
+        for (a, b) in zip(strokes, other.strokes) {
+            guard a.id == b.id else { return false }
+            let ra = a.pointBounds, rb = b.pointBounds
+            if abs(ra.minX - rb.minX) > 0.5 || abs(ra.minY - rb.minY) > 0.5
+                || abs(ra.maxX - rb.maxX) > 0.5 || abs(ra.maxY - rb.maxY) > 0.5 { return false }
+        }
+        return true
+    }
 }
 
 /// Holds a background task id so expiration and completion can both end it exactly once.
@@ -118,6 +140,10 @@ final class EditorController: NSObject, ObservableObject {
     @Published var toast: EditorToast?
     @Published var gapPlus: GapPlusRequest?
     @Published var lassoSelection: LassoSelection?
+    let floating = FloatingControlsModel()
+    var floatingSettleTask: Task<Void, Never>?
+    weak var undoTapRecognizer: UIGestureRecognizer?
+    weak var redoTapRecognizer: UIGestureRecognizer?
     @Published var activeSpace: ActiveSpace?
     /// Pocket drawer (trailing); opening it closes the side panels and vice versa.
     @Published var pocketOpen = false {
@@ -403,7 +429,7 @@ final class EditorController: NSObject, ObservableObject {
         if scrolled != isScrolled { isScrolled = scrolled }
         if spaceMenu != nil { spaceMenu = nil }
         if gapPlus != nil { gapPlus = nil }
-        repositionFloatingControls()
+        floatingControlsMoved()
         lastScrollTime = CACurrentMediaTime()
         if !isScrolling { isScrolling = true }
         if idleTask == nil {
@@ -951,7 +977,7 @@ final class EditorController: NSObject, ObservableObject {
         }
         if overlays.values.contains(where: { $0.canvas != nil }) { scheduleInkZoomUpdate() }
         updateZoomState()
-        repositionFloatingControls()
+        floatingControlsMoved()
     }
 
     /// Re-renders ink at the new zoom only after the pinch/zoom has settled (never per frame).
@@ -1058,6 +1084,19 @@ extension EditorController: UIGestureRecognizerDelegate {
         MainActor.assumeIsolated {
             if gestureRecognizer === self.longPressRecognizer { return self.longPressShouldBegin() }
             if gestureRecognizer === self.gapTapRecognizer { return self.gapTapShouldBegin(gestureRecognizer) }
+            if gestureRecognizer === self.undoTapRecognizer || gestureRecognizer === self.redoTapRecognizer {
+                return self.multiFingerTapAllowed()
+            }
+            return true
+        }
+    }
+
+    /// Palm contacts: large touches never count as an undo/redo tap.
+    nonisolated func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        MainActor.assumeIsolated {
+            if gestureRecognizer === self.undoTapRecognizer || gestureRecognizer === self.redoTapRecognizer {
+                return touch.majorRadius <= 30
+            }
             return true
         }
     }

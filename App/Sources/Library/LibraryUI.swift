@@ -406,6 +406,10 @@ enum SharePresenter {
             pop.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 1, height: 1)
             pop.permittedArrowDirections = []
         }
+        // Exports and backups live in our temp folder: remove them once the share sheet is done.
+        vc.completionWithItemsHandler = { _, _, _, _ in
+            urls.forEach { TempFiles.cleanup($0) }
+        }
         top.present(vc, animated: true)
     }
 }

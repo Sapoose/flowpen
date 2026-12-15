@@ -117,13 +117,15 @@ struct LassoActionStrip: View {
 struct SpaceControls: View {
     @ObservedObject var editor: EditorController
     let space: ActiveSpace
+    let rootRect: CGRect
+    let scale: CGFloat
     @State private var dragDelta: CGFloat = 0
     @State private var dragging = false
 
     var body: some View {
-        let r = space.rootRect
-        let previewHeight = min(1200, max(80, ((space.height + dragDelta / max(space.scale, 0.01)) / 24).rounded() * 24))
-        let bottomY = r.minY + previewHeight * space.scale
+        let r = rootRect
+        let previewHeight = min(1200, max(80, ((space.height + dragDelta / max(scale, 0.01)) / 24).rounded() * 24))
+        let bottomY = r.minY + previewHeight * scale
         ZStack(alignment: .topLeading) {
             // Cut lines with scissors marks.
             cutLine(y: r.minY, rect: r)
@@ -191,7 +193,7 @@ struct SpaceControls: View {
             DragGesture(minimumDistance: 1, coordinateSpace: .named(EditorView.rootSpace))
                 .onChanged { v in dragging = true; dragDelta = v.translation.height }
                 .onEnded { v in
-                    let newHeight = space.height + v.translation.height / max(space.scale, 0.01)
+                    let newHeight = space.height + v.translation.height / max(scale, 0.01)
                     dragging = false
                     dragDelta = 0
                     editor.updateSpace(pageID: space.pageID, spaceID: space.spaceID, height: newHeight)

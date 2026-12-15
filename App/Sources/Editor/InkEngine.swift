@@ -436,6 +436,10 @@ final class InkPageView: UIView {
 
     /// Mode captured when the current gesture began (dispatch stays on it until the gesture ends).
     private var gestureMode: Mode?
+    /// A drawing / erasing / lasso gesture is in progress.
+    var isInGesture: Bool { gestureMode != nil }
+    /// Time of the last Pencil (or test finger) drawing event on any page.
+    static var lastPencilActivity: CFTimeInterval = 0
 
     // Live stroke state
     private var filter = InkSmoothingFilter(parameters: .pen)
@@ -690,6 +694,7 @@ final class InkPageView: UIView {
     }
 
     private func handle(_ phase: InkInputGestureRecognizer.Phase, _ touch: UITouch, _ event: UIEvent?) {
+        Self.lastPencilActivity = CACurrentMediaTime()
         if phase == .began {
             guard mode != .none, isInputReady else { setScrollingEnabled(true); return }
             gestureMode = mode

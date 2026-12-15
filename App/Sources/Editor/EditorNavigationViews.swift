@@ -187,6 +187,7 @@ struct UndoToastView: View {
         case .undone: return "arrow.uturn.backward"
         case .redone: return "arrow.uturn.forward"
         case .savedToPocket: return "rectangle.on.rectangle.angled"
+        case .cantUndo: return "exclamationmark.arrow.circlepath"
         }
     }
 
@@ -197,6 +198,7 @@ struct UndoToastView: View {
         case .undone: return Text("Undone", tableName: "Editor")
         case .redone: return Text("Redone", tableName: "Editor")
         case .savedToPocket: return Text("Saved to Pocket", tableName: "Pocket")
+        case .cantUndo: return Text("Can't undo — the page changed since", tableName: "Editor")
         }
     }
 }

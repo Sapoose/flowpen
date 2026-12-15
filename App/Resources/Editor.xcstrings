@@ -181,6 +181,16 @@
         }
       }
     },
+    "Can't undo — the page changed since": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geri alınamıyor — sayfa o zamandan beri değişti"
+          }
+        }
+      }
+    },
     "Cancel": {
       "localizations": {
         "tr": {

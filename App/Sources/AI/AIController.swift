@@ -113,7 +113,11 @@ final class AIController: ObservableObject, AISelectionHandling {
     @Published private(set) var isOffline = false
     @Published private(set) var quota: AIQuota?
     private(set) var remaining: Int?
-    @Published private(set) var threads: [AIThread] = []
+    @Published private(set) var threads: [AIThread] = [] {
+        didSet { notePageIDs = Array(Set(threads.flatMap { ($0.notes ?? []).map(\.pageID) })) }
+    }
+    /// Pages that carry AI notes (cached; read by the viewport tracker every frame).
+    private(set) var notePageIDs: [UUID] = []
     @Published var answerMode: AppSettings.AnswerMode
     /// AI history sheet (presented by AIOverlay; the editor may also present AIHistoryView itself).
     @Published var historyPresented = false
@@ -196,7 +200,7 @@ final class AIController: ObservableObject, AISelectionHandling {
             guard let self else { return }
             let wasOffline = self.isOffline
             self.isOffline = offline
-            if wasOffline && !offline { self.sendQueued() }
+            if wasOffline && !offline { self.sendQueued(resetBackoff: true) }
         }
         monitor.start(queue: DispatchQueue(label: "flowpen.ai.path"))
     }
@@ -749,6 +753,10 @@ final class AIController: ObservableObject, AISelectionHandling {
     /// Cancels everything and drops the provider. Called by the editor on disappear.
     func teardown() {
         cancelStream()
+        queueTask?.cancel()
+        queueTask = nil
+        queueRetryTask?.cancel()
+        queueRetryTask = nil
         speaker.stop()
         chipsVisible = false
         answerVisible = false
@@ -1086,43 +1094,93 @@ final class AIController: ObservableObject, AISelectionHandling {
         phase = .failed(.offline)
     }
 
-    /// Sends queued questions one at a time in the background when the connection returns.
-    func sendQueued() {
+    private var queueRetryTask: Task<Void, Never>?
+    private var queueBackoff = 0
+    private static let queueRetryDelays: [UInt64] = [30, 120, 600]
+
+    /// Sends queued questions one at a time when the connection returns. A failure stops the
+    /// loop and retries later with backoff (30 s → 2 min → 10 min), or on the next path change.
+    func sendQueued(resetBackoff: Bool = false) {
+        if resetBackoff {
+            queueBackoff = 0
+            queueRetryTask?.cancel()
+            queueRetryTask = nil
+        }
         guard queueTask == nil, !isOffline else { return }
         queueTask = Task { [weak self] in
+            var failed = false
             while let self, !self.isOffline, !Task.isCancelled,
                   let next = self.threads.first(where: { $0.queued == true }) {
-                await self.answerQueued(next)
+                if await self.answerQueued(next) {
+                    self.queueBackoff = 0
+                } else {
+                    failed = true
+                    break
+                }
             }
-            self?.queueTask = nil
+            guard let self else { return }
+            self.queueTask = nil
+            if failed { self.scheduleQueueRetry() }
         }
     }
 
-    private func answerQueued(_ queued: AIThread) async {
-        var t = queued
-        t.queued = nil
+    private func scheduleQueueRetry() {
+        queueRetryTask?.cancel()
+        let delay = Self.queueRetryDelays[min(queueBackoff, Self.queueRetryDelays.count - 1)]
+        queueBackoff = min(queueBackoff + 1, Self.queueRetryDelays.count - 1)
+        queueRetryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.queueRetryTask = nil
+            self.sendQueued()
+        }
+    }
+
+    /// Applies a change to the CURRENT stored copy of a thread (never a stale snapshot).
+    /// Returns false when the thread was deleted meanwhile.
+    @discardableResult
+    private func mergeThread(_ id: UUID, _ change: (inout AIThread) -> Void) -> Bool {
+        guard var cur = threads.first(where: { $0.id == id }) else { return false }
+        change(&cur)
+        upsert(cur)
+        queuedCount = threads.filter { $0.queued == true }.count
+        return true
+    }
+
+    /// Answers one queued question. Returns false to stop the loop (network still failing).
+    private func answerQueued(_ queued: AIThread) async -> Bool {
+        let id = queued.id
         // The open answer shows it streaming like any other answer.
-        if thread?.id == t.id {
-            upsert(t)
-            queuedCount = threads.filter { $0.queued == true }.count
+        if thread?.id == id {
+            guard mergeThread(id, { $0.queued = nil }) else { return true }
             liveText = ""
             phase = .thinking
-            pendingMode = t.messages.first?.mode ?? "custom"
+            pendingMode = queued.messages.first?.mode ?? "custom"
             pendingTier = defaultTier
             pendingResumePrefix = nil
             pendingSecond = false
-            pendingCheck = t.messages.first?.mode == AIQuickAction.check.rawValue
+            pendingCheck = queued.messages.first?.mode == AIQuickAction.check.rawValue
             pendingGuided = false
             status.stage = .sending
             startStream()
             await streamTask?.value
-            return
+            if case .failed(let f) = phase, f == .offline || f == .server {
+                // Still unreachable: back in the queue, retried later.
+                if thread?.messages.last?.role == .user { mergeThread(id) { $0.queued = true } }
+                return false
+            }
+            return true
         }
-        guard let imgs = await loadImages(for: t) else { upsert(t); return }
-        let first = firstTexts[t.id] ?? fallbackFirstText(for: t)
-        let messages = AIRequestBuilder.messages(for: t, images: imgs, firstText: first)
-        let body = AIRequestBuilder.body(mode: t.messages.first?.mode ?? "custom", tier: defaultTier,
-                                         pageInfo: pageInfo(for: t), messages: messages)
+        guard let imgs = await loadImages(for: queued) else {
+            // Images are gone: it can never be sent; take it out of the queue.
+            mergeThread(id) { $0.queued = nil }
+            return true
+        }
+        let first = firstTexts[id] ?? fallbackFirstText(for: queued)
+        let messages = AIRequestBuilder.messages(for: queued, images: imgs, firstText: first)
+        var body = AIRequestBuilder.body(mode: queued.messages.first?.mode ?? "custom", tier: defaultTier,
+                                         pageInfo: pageInfo(for: queued), messages: messages)
+        if queued.messages.first?.mode == AIQuickAction.check.rawValue { body["check"] = true }
         var text = ""
         var answeredBy: String?
         do {
@@ -1134,20 +1192,19 @@ final class AIController: ObservableObject, AISelectionHandling {
                 }
             }
         } catch {
-            if case AIError.offline = error { return }   // stays queued
-            t.queued = nil
-            upsert(t)
-            queuedCount = threads.filter { $0.queued == true }.count
-            return
+            // Offline, worker down, captive portal, quota: stays queued; retried with backoff.
+            return false
         }
         let (clean, suggestions) = AIAnswerText.extractFollowups(text)
-        if !clean.isEmpty {
-            t.messages.append(AIMessage(role: .assistant, text: clean, mode: nil, model: answeredBy))
-            t.followups = suggestions.isEmpty ? nil : suggestions
+        // Merge into the current copy: keeps notes/edits made meanwhile; dropped if deleted.
+        let kept = mergeThread(id) { cur in
+            cur.queued = nil
+            guard !clean.isEmpty, cur.messages.last?.role == .user else { return }
+            cur.messages.append(AIMessage(role: .assistant, text: clean, mode: nil, model: answeredBy))
+            cur.followups = suggestions.isEmpty ? nil : suggestions
         }
-        upsert(t)
-        queuedCount = threads.filter { $0.queued == true }.count
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        if kept { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+        return true
     }
 
     private func fallbackFirstText(for t: AIThread) -> String {

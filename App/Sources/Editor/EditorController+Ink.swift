@@ -199,6 +199,12 @@ extension EditorController {
         persistMeta()
         sharedUndo.registerUndo(withTarget: self) { target in
             MainActor.assumeIsolated {
+                // The page's ink must still be what this edit produced; if strokes were drawn or
+                // changed since (e.g. after its ink view was released), a snapshot would wipe them.
+                guard target.currentDrawing(for: id).structurallyMatches(drawing) else {
+                    target.showToast(.cantUndo)
+                    return
+                }
                 target.applyPageEdit(id, kind: undoKind, drawing: undoDrawing,
                                      undoKind: kind, undoDrawing: drawing, actionName: actionName)
             }

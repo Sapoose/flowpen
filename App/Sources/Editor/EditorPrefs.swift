@@ -113,11 +113,12 @@ extension PaperStyle {
         }
     }
 
-    /// Effective style of a blank page: NotebookMeta (Library v2) wins; pages from before it
-    /// keep the editor's earlier sidecar value, else the old dotted look.
+    /// Effective style of a blank page: a per-page entry in NotebookMeta wins, then the pre-v2
+    /// editor sidecar value, then the notebook's default (nil = blank).
     static func of(pageID: UUID, meta: NotebookMeta, extras: NotebookExtras) -> PaperStyle {
-        if meta.pageStyles?[pageID.uuidString] != nil || meta.paperStyle != nil { return meta.style(for: pageID) }
-        return extras.paper[pageID] ?? .dotted
+        if meta.pageStyles?[pageID.uuidString] != nil { return meta.style(for: pageID) }
+        if let legacy = extras.paper[pageID] { return legacy }      // pre-v2 editor sidecar
+        return meta.style(for: pageID)                              // notebook default; nil → blank
     }
 }
 

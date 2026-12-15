@@ -135,7 +135,7 @@ final class LibraryStore: ObservableObject {
 
             let pages = (0..<count).map { _ in PageRef(id: UUID(), kind: .blank(width: Double(size.width), height: Double(size.height))) }
             var meta = NotebookMeta(pages: pages, lastPageID: nil)
-            if paper != .blank { meta.paperStyle = paper.rawValue }
+            meta.paperStyle = paper.rawValue   // always stored, including "blank"
             let data = try JSONEncoder.flowpen.encode(meta)
             try data.write(to: metaURL(for: id).appendingPathExtension("bak"), options: .atomic)
             try data.write(to: metaURL(for: id), options: .atomic)

@@ -1,20 +1,87 @@
 import SwiftUI
+import UIKit
 
 // Page-anchored AI layers drawn by AIOverlay: notes dropped from answers and the status pins of
-// a line-by-line check. Positions follow the page via `provider.rectOnScreen` (re-evaluated in a
-// light TimelineView so they track scrolling/zooming; unchanged positions cause no redraw).
+// a line-by-line check. Positions follow the page via `provider.rectOnScreen`; they are only
+// recomputed when `AIViewportTracker` sees the viewport move (scroll / zoom / layout).
+
+/// Watches a few page probes on screen and bumps `version` only when they move. Runs a display
+/// link at 60 Hz while the viewport is changing and drops to 4 Hz when idle, so idle pages cost
+/// almost nothing and SwiftUI re-renders the AI layers only on real changes.
+@MainActor
+final class AIViewportTracker: ObservableObject {
+    @Published private(set) var version = 0
+
+    private var link: CADisplayLink?
+    private var probe: (() -> [CGRect])?
+    private var last: [CGRect] = []
+    private var idleFrames = 0
+    private var fast = false
+
+    func start(probe: @escaping () -> [CGRect]) {
+        self.probe = probe
+        guard link == nil else { return }
+        let l = CADisplayLink(target: AIDisplayLinkProxy(self), selector: #selector(AIDisplayLinkProxy.tick))
+        l.add(to: .main, forMode: .common)
+        link = l
+        setFast(true)
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+    }
+
+    /// Something AI-related changed (new selection, notes, pins): measure again right away.
+    func poke() {
+        idleFrames = 0
+        setFast(true)
+        step()
+    }
+
+    fileprivate func step() {
+        let now = probe?() ?? []
+        if now != last {
+            last = now
+            version &+= 1
+            idleFrames = 0
+            setFast(true)
+        } else {
+            idleFrames += 1
+            if idleFrames == 20 { setFast(false) }
+        }
+    }
+
+    private func setFast(_ on: Bool) {
+        guard on != fast || link?.preferredFrameRateRange.preferred == nil else { return }
+        fast = on
+        link?.preferredFrameRateRange = on ? CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+                                           : CAFrameRateRange(minimum: 2, maximum: 4, preferred: 4)
+    }
+}
+
+/// CADisplayLink retains its target; the proxy keeps the tracker free to deallocate.
+private final class AIDisplayLinkProxy: NSObject {
+    weak var tracker: AIViewportTracker?
+    init(_ tracker: AIViewportTracker) { self.tracker = tracker }
+    @objc func tick(_ link: CADisplayLink) {
+        guard let tracker else { link.invalidate(); return }
+        MainActor.assumeIsolated { tracker.step() }
+    }
+}
 
 /// AI note cards on the visible pages. Movable (drag the grip), collapsible, deletable; tap opens
 /// the conversation. Never ink, never exported into the PDF.
 struct AIPageNotesLayer: View {
     @ObservedObject var controller: AIController
+    @ObservedObject var tracker: AIViewportTracker
     let bounds: CGSize
     @State private var drag: (id: UUID, offset: CGSize)?
 
     var body: some View {
         let items = controller.allNotes
+        let _ = tracker.version   // positions are recomputed only when the viewport moved
         if !items.isEmpty, let provider = controller.provider {
-            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: false)) { _ in
                 ZStack(alignment: .topLeading) {
                     ForEach(items, id: \.note.id) { item in
                         let n = item.note
@@ -44,7 +111,6 @@ struct AIPageNotesLayer: View {
                     }
                 }
                 .frame(width: bounds.width, height: bounds.height, alignment: .topLeading)
-            }
         }
     }
 }
@@ -126,12 +192,13 @@ struct AINoteCard: View {
 /// "1 ✓  2 ✓  3 –" pins at the right end of each checked student line. Tap scrolls the answer.
 struct AICheckPinsLayer: View {
     @ObservedObject var controller: AIController
+    @ObservedObject var tracker: AIViewportTracker
     let bounds: CGSize
 
     var body: some View {
         let pins = controller.checkPins
+        let _ = tracker.version
         if !pins.isEmpty, let provider = controller.provider {
-            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: false)) { _ in
                 ZStack(alignment: .topLeading) {
                     ForEach(pins) { pin in
                         if let r = provider.rectOnScreen(pageID: pin.pageID, region: pin.rect),
@@ -156,7 +223,6 @@ struct AICheckPinsLayer: View {
                     }
                 }
                 .frame(width: bounds.width, height: bounds.height, alignment: .topLeading)
-            }
         }
     }
 

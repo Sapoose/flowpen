@@ -79,6 +79,7 @@ extension LibraryView {
                     let reason = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                     failures.append("\(url.lastPathComponent): \(reason)")
                 }
+                TempFiles.cleanup(url)
                 withAnimation(Theme.Motion.fade) { pendingImports.removeAll { $0.id == p.id } }
             }
             if !added.isEmpty { UINotificationFeedbackGenerator().notificationOccurred(.success) }
@@ -432,10 +433,19 @@ extension LibraryView {
         let collector = DropCollector()
         let group = DispatchGroup()
         for p in providers {
-            if p.canLoadObject(ofClass: URL.self) {
+            if p.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) {
                 group.enter()
-                _ = p.loadObject(ofClass: URL.self) { url, _ in
-                    if let url { collector.add(url: url) }
+                // The provider's file is deleted when this handler returns, so copy it right here.
+                _ = p.loadFileRepresentation(forTypeIdentifier: UTType.pdf.identifier) { url, _ in
+                    if let url {
+                        let dir = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("FlowPenDrop-\(UUID().uuidString)", isDirectory: true)
+                        let dest = dir.appendingPathComponent(p.suggestedName.map { $0 + ".pdf" } ?? url.lastPathComponent)
+                        if (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
+                           (try? FileManager.default.copyItem(at: url, to: dest)) != nil {
+                            collector.add(url: dest)
+                        }
+                    }
                     group.leave()
                 }
             } else if p.canLoadObject(ofClass: String.self) {
@@ -463,7 +473,7 @@ extension LibraryView {
 extension View {
     /// Makes a sidebar row / tab accept PDFs (import into the subject) and dragged notebooks (move).
     func subjectDrop(key: String, folder: String?, view: LibraryView) -> some View {
-        self.onDrop(of: [UTType.fileURL, UTType.plainText],
+        self.onDrop(of: [UTType.pdf, UTType.plainText],
                     isTargeted: Binding(get: { view.dropTargetKey == key },
                                         set: { view.dropHover(key, $0) })) { providers in
             view.handleDrop(providers, folder: folder)

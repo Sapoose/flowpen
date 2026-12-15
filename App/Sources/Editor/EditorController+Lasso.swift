@@ -11,18 +11,38 @@ extension EditorController {
 
     func selectionChanged(on view: InkPageView, rect: CGRect?) {
         guard let rect else {
-            if lassoSelection?.pageID == view.pageID { lassoSelection = nil }
+            if lassoSelection?.pageID == view.pageID { lassoSelection = nil; floating.lassoRect = nil }
             return
         }
-        lassoSelection = LassoSelection(pageID: view.pageID, pageRect: rect,
-                                        rootRect: rectOnScreen(pageID: view.pageID, region: rect))
+        lassoSelection = LassoSelection(pageID: view.pageID, pageRect: rect)
+        floating.lassoRect = rectOnScreen(pageID: view.pageID, region: rect)
     }
 
-    /// Strip + space controls follow scrolling / zooming (one rect conversion each).
+    /// Scroll/zoom: hide the controls and update their geometry once movement settles
+    /// (never per frame — that would re-render SwiftUI at 120 Hz).
+    func floatingControlsMoved() {
+        guard lassoSelection != nil || activeSpace != nil else { return }
+        if !floating.isMoving { floating.isMoving = true }
+        guard floatingSettleTask == nil else { return }
+        floatingSettleTask = Task { @MainActor [weak self] in
+            while true {
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                guard let self else { return }
+                if CACurrentMediaTime() - self.lastScrollTime > 0.15,
+                   !(self.scrollView?.isZooming ?? false) {
+                    self.floatingSettleTask = nil
+                    self.repositionFloatingControls()
+                    self.floating.isMoving = false
+                    return
+                }
+            }
+        }
+    }
+
     func repositionFloatingControls() {
-        if var sel = lassoSelection {
-            sel.rootRect = rectOnScreen(pageID: sel.pageID, region: sel.pageRect)
-            if sel != lassoSelection { lassoSelection = sel }
+        if let sel = lassoSelection {
+            let r = rectOnScreen(pageID: sel.pageID, region: sel.pageRect)
+            if r != floating.lassoRect { floating.lassoRect = r }
         }
         if let a = activeSpace { refreshActiveSpace(pageID: a.pageID, spaceID: a.spaceID) }
     }
@@ -87,28 +107,45 @@ extension EditorController {
         let gone = Set(strokes.map(\.id))
         let sourceNew = InkDrawing(strokes: sourceOld.strokes.filter { !gone.contains($0.id) })
         let (destOld, destNew) = dest.receiveStrokes(moved)
-        registerMoveUndo(source: source, sourceOld: sourceOld, sourceNew: sourceNew,
-                         dest: dest, destOld: destOld, destNew: destNew)
+        registerMoveUndo(sourceID: source.pageID, sourceOld: sourceOld, sourceNew: sourceNew,
+                         destID: targetID, destOld: destOld, destNew: destNew)
         for id in [source.pageID, targetID] { dirty.insert(id); thumbnails.invalidate(id) }
         scheduleSave()
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         return true
     }
 
-    private func registerMoveUndo(source: InkPageView, sourceOld: InkDrawing, sourceNew: InkDrawing,
-                                  dest: InkPageView, destOld: InkDrawing, destNew: InkDrawing) {
-        sharedUndo.registerUndo(withTarget: source) { [weak self, weak dest] src in
+    /// Undo for a cross-page move, on page ids (works whether or not the pages' ink views are
+    /// still alive); refuses stale snapshots.
+    private func registerMoveUndo(sourceID: UUID, sourceOld: InkDrawing, sourceNew: InkDrawing,
+                                  destID: UUID, destOld: InkDrawing, destNew: InkDrawing) {
+        sharedUndo.registerUndo(withTarget: self) { target in
             MainActor.assumeIsolated {
-                guard let self, let dest else { return }
-                self.registerMoveUndo(source: src, sourceOld: sourceNew, sourceNew: sourceOld,
-                                      dest: dest, destOld: destNew, destNew: destOld)
-                src.setDrawing(sourceOld, invalidate: nil)
-                dest.setDrawing(destOld, invalidate: nil)
-                for id in [src.pageID, dest.pageID] { self.dirty.insert(id); self.thumbnails.invalidate(id) }
-                self.scheduleSave()
+                guard target.currentDrawing(for: sourceID).structurallyMatches(sourceNew),
+                      target.currentDrawing(for: destID).structurallyMatches(destNew) else {
+                    target.showToast(.cantUndo)
+                    return
+                }
+                target.registerMoveUndo(sourceID: sourceID, sourceOld: sourceNew, sourceNew: sourceOld,
+                                        destID: destID, destOld: destNew, destNew: destOld)
+                target.setPageDrawing(sourceID, sourceOld)
+                target.setPageDrawing(destID, destOld)
             }
         }
         updateUndoState()
+    }
+
+    /// Replaces a page's ink: live view if loaded, else the stored file.
+    func setPageDrawing(_ id: UUID, _ d: InkDrawing) {
+        if let v = overlays[id]?.inkView, overlays[id]?.isLoaded == true {
+            v.setDrawing(d, invalidate: nil)
+            dirty.insert(id)
+            scheduleSave()
+        } else {
+            ink.write(d, for: id)
+            dirty.remove(id)
+        }
+        thumbnails.invalidate(id)
     }
 
     // MARK: Text lines (highlighter snap, solution-space snap)
@@ -158,14 +195,15 @@ extension EditorController {
         guard let layout = spacedLayout(for: pageID),
               let item = layout.spaceRects.first(where: { $0.space.id == spaceID }),
               let root = rectOnScreen(pageID: pageID, region: item.rect) else {
-            if activeSpace != nil { activeSpace = nil }      // scrolled away or removed
+            if activeSpace != nil { activeSpace = nil; floating.spaceRect = nil }      // scrolled away or removed
             return
         }
         let scale = root.width / max(item.rect.width, 1)
         let paper = PaperStyle(rawValue: item.space.paper ?? "") ?? .dotted
-        let new = ActiveSpace(pageID: pageID, spaceID: spaceID, rootRect: root, scale: scale,
-                              height: CGFloat(item.space.height), paper: paper)
+        let new = ActiveSpace(pageID: pageID, spaceID: spaceID, height: CGFloat(item.space.height), paper: paper)
         if new != activeSpace { activeSpace = new }
+        if floating.spaceRect != root { floating.spaceRect = root }
+        if floating.spaceScale != scale { floating.spaceScale = scale }
     }
 
     /// Changes one inserted space (height and/or paper) as an undoable page edit.
