@@ -67,21 +67,19 @@ final class InkStore: @unchecked Sendable {
         return readMigrating(id, token: nil)
     }
 
-    /// Queues a write; nil or an empty drawing deletes the file. Encoding runs on the write queue.
+    /// Queues a write. An empty (or nil) drawing is written as an empty file — never deleted —
+    /// so a bug can't silently remove a page's ink. Simplification for storage (invisible, 0.05 pt)
+    /// and encoding run on the write queue.
     func write(_ drawing: InkDrawing?, for id: UUID) {
         let u = url(for: id)
-        let value: InkDrawing? = (drawing?.isEmpty ?? true) ? nil : drawing
+        let value = drawing ?? InkDrawing()
         lock.lock()
         generation += 1
         let gen = generation
         pending[id] = (gen, value)
         lock.unlock()
         writeQueue.async { [self] in
-            if let value {
-                try? value.serializedData().write(to: u, options: .atomic)
-            } else {
-                try? FileManager.default.removeItem(at: u)
-            }
+            try? value.simplified().serializedData().write(to: u, options: .atomic)
             lock.lock()
             if pending[id]?.0 == gen { pending[id] = nil }
             lock.unlock()
@@ -105,19 +103,34 @@ final class InkStore: @unchecked Sendable {
             return Self.decode(inkURL, token: token)
         }
         let legacy = Self.legacyURL(folder: folder, id: id)
-        guard let converted = Self.convertLegacy(legacy) else { return nil }
-        // Write the canonical file through the write queue so it is ordered with later saves.
+        let bak = legacy.appendingPathExtension("bak")
+        let fm = FileManager.default
+        // Source: the legacy file, or (if an earlier migration renamed it but no .ink exists) the .bak.
+        let source: URL
+        if fm.fileExists(atPath: legacy.path) { source = legacy }
+        else if fm.fileExists(atPath: bak.path) { source = bak }
+        else { return nil }
+        guard let converted = Self.convertLegacy(source) else { return nil }
+        // Write the canonical file through the write queue so it is ordered with later saves,
+        // then verify it reads back before touching the legacy file.
         let data = converted.serializedData()
+        var verified = false
         writeQueue.sync {
-            if !FileManager.default.fileExists(atPath: inkURL.path) {
+            if !fm.fileExists(atPath: inkURL.path) {
                 try? data.write(to: inkURL, options: .atomic)
             }
+            if let back = try? Data(contentsOf: inkURL), let d = try? InkDrawing(serializedData: back),
+               d.strokes.count == converted.strokes.count {
+                verified = true
+            }
         }
-        var bak = legacy.appendingPathExtension("bak")
-        if FileManager.default.fileExists(atPath: bak.path) {
-            bak = legacy.appendingPathExtension("\(Int(Date().timeIntervalSince1970)).bak")
+        if verified, source == legacy {
+            var target = bak
+            if fm.fileExists(atPath: target.path) {
+                target = legacy.appendingPathExtension("\(Int(Date().timeIntervalSince1970)).bak")
+            }
+            try? fm.moveItem(at: legacy, to: target)
         }
-        try? FileManager.default.moveItem(at: legacy, to: bak)
         return converted
     }
 
@@ -125,7 +138,8 @@ final class InkStore: @unchecked Sendable {
     static func readOnly(folder: URL, id: UUID) -> InkDrawing? {
         let inkURL = inkURL(folder: folder, id: id)
         if let data = try? Data(contentsOf: inkURL) { return try? InkDrawing(serializedData: data) }
-        return convertLegacy(legacyURL(folder: folder, id: id))
+        let legacy = legacyURL(folder: folder, id: id)
+        return convertLegacy(legacy) ?? convertLegacy(legacy.appendingPathExtension("bak"))
     }
 
     private static func convertLegacy(_ url: URL) -> InkDrawing? {

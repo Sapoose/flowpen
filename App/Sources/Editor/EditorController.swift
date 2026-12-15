@@ -117,6 +117,7 @@ final class EditorController: NSObject, ObservableObject {
     // MARK: Misc
 
     var saveTask: Task<Void, Never>?
+    var saveDeadline: CFTimeInterval?
     var scaleTask: Task<Void, Never>?
     var idleTask: Task<Void, Never>?
     var markerTask: Task<Void, Never>?
@@ -649,7 +650,7 @@ final class EditorController: NSObject, ObservableObject {
             if !displayed.contains(o.pageID) { o.inkView?.suspendTiles() }
             o.inkView?.commitHeldErase()
         }
-        for o in overlays.values { (o.inkView?.layer.sublayers?.first as? InkTiledLayer)?.cache.removeAll() }
+        for o in overlays.values { o.inkView?.pathCache.removeAll() }
         saveAllInk()
         for id in overlayLRU where isEvictable(id, keep: nil) { dropOverlay(id) }
         overlayLRU.removeAll { overlays[$0] == nil }
@@ -664,12 +665,16 @@ final class EditorController: NSObject, ObservableObject {
         ink.load(id, token: token) { [weak self, weak o] loaded in
             guard let self, let o, o.loadToken === token else { return }
             var drewBeforeLoad = false
+            // Input is blocked until this point, so normally nothing was drawn yet. If something
+            // was (defensive), merge it on top and drop undo actions that captured the pre-load
+            // (empty) state — undoing them would wipe the page.
             if let v = o.inkView {
-                // Strokes drawn before the file arrived are kept on top.
                 drewBeforeLoad = !v.drawing.isEmpty
                 if let loaded {
                     v.setDrawing(InkDrawing(strokes: loaded.strokes + v.drawing.strokes))
                 }
+                if drewBeforeLoad { self.retireUndo(target: v) }
+                v.isInputReady = true
             } else if let c = o.canvas {
                 drewBeforeLoad = !c.drawing.strokes.isEmpty
                 if let loaded {
@@ -678,8 +683,10 @@ final class EditorController: NSObject, ObservableObject {
                     c.drawing = drewBeforeLoad ? pk.appending(c.drawing) : pk
                     c.isLoadingDrawing = false
                 }
+                if drewBeforeLoad { self.retireUndo(target: c) }
             }
             o.isLoaded = true
+            self.configure(o, tool: self.tools.pkTool)
             o.loadToken = nil
             if TestMode.isUITest { self.refreshDebugInk() }
             if drewBeforeLoad {
@@ -696,7 +703,7 @@ final class EditorController: NSObject, ObservableObject {
         }
         guard let canvas = o.canvas else { return }
         canvas.tool = tool
-        let drawing = tools.isDrawingTool
+        let drawing = tools.isDrawingTool && o.isLoaded       // no input before the page's ink loaded
         if canvas.isUserInteractionEnabled != drawing { canvas.isUserInteractionEnabled = drawing }
         let policy: PKCanvasViewDrawingPolicy = (TestMode.isUITest && drawing) ? .anyInput : .pencilOnly
         if canvas.drawingPolicy != policy { canvas.drawingPolicy = policy }
@@ -755,12 +762,18 @@ final class EditorController: NSObject, ObservableObject {
         DispatchQueue.main.async { [weak self] in self?.updateUndoState() }
     }
 
+    /// Debounced save (1.2 s after the last change), but never later than 5 s after the first
+    /// unsaved change, so continuous writing is saved regularly.
     func scheduleSave() {
+        let now = CACurrentMediaTime()
+        if saveDeadline == nil { saveDeadline = now + 5 }
+        let delay = min(1.2, max(0, (saveDeadline ?? now) - now))
         saveTask?.cancel()
         saveTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
-            guard !Task.isCancelled else { return }
-            self?.saveAllInk()
+            if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+            guard !Task.isCancelled, let self else { return }
+            self.saveDeadline = nil
+            self.saveAllInk()
         }
     }
 

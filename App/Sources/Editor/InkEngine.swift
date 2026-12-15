@@ -136,22 +136,55 @@ enum InkRenderer {
 /// CATiledLayer that renders committed strokes as vector fills per tile. Tiles are drawn on
 /// background threads from an immutable snapshot (lock-protected) and re-rendered at a higher
 /// level of detail after zooming settles (old tiles stay visible meanwhile).
+/// Coverage tracking: callers can wait until the tiles covering a rect have been drawn with the
+/// current generation (used to remove the pen-up / lasso overlay layers without flicker).
 final class InkTiledLayer: CATiledLayer {
     struct State {
         var drawing = InkDrawing()
         var faded: Set<UUID> = []
         var hidden: Set<UUID> = []
+        var generation = 0
+    }
+
+    private struct TileKey: Hashable {
+        let x: Int, y: Int, w: Int, h: Int
+        init(_ r: CGRect) {
+            x = Int((r.minX * 16).rounded()); y = Int((r.minY * 16).rounded())
+            w = Int((r.width * 16).rounded()); h = Int((r.height * 16).rounded())
+        }
+    }
+
+    private struct Awaited {
+        let id: Int
+        let generation: Int
+        let rect: CGRect
+        var tiles: Set<TileKey> = []
+        var covered: CGFloat = 0
     }
 
     override class func fadeDuration() -> CFTimeInterval { 0 }
 
     private let lock = NSLock()
     private var _state = State()
-    let cache = InkPathCache()
+    private var _cache: InkPathCache?
+    private var awaited: [Awaited] = []
+    private var _onCovered: ((Int) -> Void)?
 
     var state: State {
         get { lock.lock(); defer { lock.unlock() }; return _state }
         set { lock.lock(); _state = newValue; lock.unlock() }
+    }
+
+    /// Outline cache owned by the page view (survives tile suspension).
+    var cache: InkPathCache? {
+        get { lock.lock(); defer { lock.unlock() }; return _cache }
+        set { lock.lock(); _cache = newValue; lock.unlock() }
+    }
+
+    /// Called on the main thread with an id passed to `awaitCoverage`.
+    var onCovered: ((Int) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return _onCovered }
+        set { lock.lock(); _onCovered = newValue; lock.unlock() }
     }
 
     override init() {
@@ -171,10 +204,51 @@ final class InkTiledLayer: CATiledLayer {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func draw(in ctx: CGContext) {
-        let s = state
-        guard !s.drawing.isEmpty else { return }
+        lock.lock()
+        let s = _state
+        let cache = _cache
+        lock.unlock()
         let clip = ctx.boundingBoxOfClipPath
-        InkRenderer.draw(s.drawing, in: ctx, clip: clip, cache: cache, faded: s.faded, hidden: s.hidden)
+        if !s.drawing.isEmpty {
+            InkRenderer.draw(s.drawing, in: ctx, clip: clip, cache: cache, faded: s.faded, hidden: s.hidden)
+        }
+        noteDrawn(clip, generation: s.generation)
+    }
+
+    /// Records that `clip` was drawn with `generation`; reports fully covered awaited rects.
+    private func noteDrawn(_ clip: CGRect, generation: Int) {
+        lock.lock()
+        guard !awaited.isEmpty else { lock.unlock(); return }
+        var done: [Int] = []
+        let key = TileKey(clip)
+        for i in awaited.indices.reversed() where awaited[i].generation <= generation {
+            let inter = awaited[i].rect.intersection(clip)
+            guard !inter.isNull, inter.width > 0, inter.height > 0 else { continue }
+            if awaited[i].tiles.insert(key).inserted { awaited[i].covered += inter.width * inter.height }
+            let r = awaited[i].rect
+            if awaited[i].covered >= r.width * r.height * 0.999 {
+                done.append(awaited[i].id)
+                awaited.remove(at: i)
+            }
+        }
+        let callback = _onCovered
+        lock.unlock()
+        guard !done.isEmpty, let callback else { return }
+        DispatchQueue.main.async { for id in done { callback(id) } }
+    }
+
+    /// Reports `id` via `onCovered` once every tile intersecting `rect` has been drawn with the
+    /// current (or a newer) state generation.
+    func awaitCoverage(id: Int, rect: CGRect) {
+        let r = rect.intersection(bounds)
+        guard !r.isNull, r.width > 0, r.height > 0 else {
+            let callback = onCovered
+            DispatchQueue.main.async { callback?(id) }
+            return
+        }
+        lock.lock()
+        awaited.append(Awaited(id: id, generation: _state.generation, rect: r))
+        lock.unlock()
     }
 
     /// Invalidates the area of the given page rect (slightly outset for anti-aliasing).
@@ -254,15 +328,23 @@ final class InkPageView: UIView {
 
     let pageID: UUID
     private(set) var drawing = InkDrawing()
+    /// Outline paths (kept when the tiles are suspended; cleared on memory warnings).
+    let pathCache = InkPathCache()
+
     var mode: Mode = .none {
         didSet {
             guard mode != oldValue else { return }
+            // A tool change mid-gesture finishes the running gesture with the tool it began with.
+            if gestureMode != nil { finishGesture(commit: true) }
             if case .lasso = oldValue { clearSelection() }
             if oldValue == .eraseStroke { commitHeldErase() }
-            input.isEnabled = mode != .none
-            isUserInteractionEnabled = mode != .none
+            updateInputEnabled()
             if mode == .none { setScrollingEnabled(true); clearLive() }
         }
+    }
+    /// Input stays off until the page's stored ink has loaded (no drawing over a not-yet-loaded page).
+    var isInputReady = false {
+        didSet { updateInputEnabled() }
     }
     /// Effective PDF display scale (screen points per page point): live layer resolution and
     /// eraser / hit tolerances.
@@ -288,12 +370,18 @@ final class InkPageView: UIView {
     var onDrawingChanged: (() -> Void)?
 
     private var tiles: InkTiledLayer?
+    private var generation = 0
     private let live = CAShapeLayer()
     private let predicted = CAShapeLayer()
     private let lassoLayer = CAShapeLayer()
     private let selectionLayer = CAShapeLayer()
     private var dragLayer: CALayer?
+    private var pendingLayers: [Int: CALayer] = [:]
+    private var nextPendingID = 0
     private let input = InkInputGestureRecognizer()
+
+    /// Mode captured when the current gesture began (dispatch stays on it until the gesture ends).
+    private var gestureMode: Mode?
 
     // Live stroke state
     private var filter = InkSmoothingFilter(parameters: .pen)
@@ -302,6 +390,7 @@ final class InkPageView: UIView {
     private var liveColor = InkColor.black
     private var liveTool = InkTool.pen
     private var liveWidth = 2.5
+    private var lastPressure: Double?
 
     // Eraser / lasso state
     private var gestureOriginal: InkDrawing?
@@ -312,7 +401,7 @@ final class InkPageView: UIView {
     private var selection: Set<UUID> = []
     private var selectionRect: CGRect = .null
     private var dragStart: InkVec?
-    private var dragDelta = InkVec.zero
+    private var dragCurrent: InkVec?
 
     init(pageID: UUID) {
         self.pageID = pageID
@@ -358,30 +447,42 @@ final class InkPageView: UIView {
         CATransaction.commit()
     }
 
+    private func updateInputEnabled() {
+        let on = mode != .none && isInputReady
+        if input.isEnabled != on { input.isEnabled = on }
+        isUserInteractionEnabled = on
+    }
+
     // MARK: Drawing state
 
-    /// Replaces the drawing (load, undo/redo, page edits). Clears any selection.
+    /// Replaces the drawing (load, undo/redo, page edits). Any running gesture is abandoned and
+    /// the selection cleared, so no gesture can commit against a stale snapshot.
     func setDrawing(_ d: InkDrawing, invalidate rect: CGRect? = nil) {
+        if gestureMode != nil { abandonGesture() }
         drawing = d
         clearSelection()
         faded = []
+        heldErase = false
         syncTiles(invalidate: rect)
     }
 
     private func syncTiles(invalidate rect: CGRect?) {
         onDrawingChanged?()
+        generation += 1
         guard let tiles else { return }
-        tiles.state = InkTiledLayer.State(drawing: drawing, faded: faded, hidden: selectionHidden)
+        tiles.state = InkTiledLayer.State(drawing: drawing, faded: faded, hidden: selectionHidden, generation: generation)
         tiles.invalidate(rect)
     }
 
     private var selectionHidden: Set<UUID> { dragLayer != nil ? selection : [] }
 
-    /// Drops the tile cache (offscreen / memory warning). `resumeTiles()` recreates it.
+    /// Drops the tile layer (offscreen / memory warning). `resumeTiles()` recreates it.
     func suspendTiles() {
         commitHeldErase()
         tiles?.removeFromSuperlayer()
         tiles = nil
+        for (_, l) in pendingLayers { l.removeFromSuperlayer() }
+        pendingLayers.removeAll()
     }
 
     func resumeTiles() {
@@ -389,20 +490,55 @@ final class InkPageView: UIView {
         let t = InkTiledLayer()
         t.contentsScale = UIScreen.main.scale
         t.frame = bounds
+        t.cache = pathCache
+        t.onCovered = { [weak self] id in self?.removePending(id) }
         layer.insertSublayer(t, at: 0)
         tiles = t
         syncTiles(invalidate: nil)
     }
 
+    /// Keeps `l` (the just-committed ink) above the tiles until the tiles covering `rect` have
+    /// been drawn with the new state (1 s fallback), so pen-up never flickers or double-darkens.
+    private func showPending(_ l: CALayer, covering rect: CGRect) {
+        nextPendingID += 1
+        let id = nextPendingID
+        pendingLayers[id] = l
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let tiles { layer.insertSublayer(l, above: tiles) } else { layer.insertSublayer(l, at: 0) }
+        CATransaction.commit()
+        if let tiles {
+            tiles.awaitCoverage(id: id, rect: rect.insetBy(dx: -1, dy: -1))
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.removePending(id) }
+    }
+
+    private func removePending(_ id: Int) {
+        guard let l = pendingLayers.removeValue(forKey: id) else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        l.removeFromSuperlayer()
+        CATransaction.commit()
+    }
+
     // MARK: Touch handling
+
+    /// Apple Pencil force → pressure with a gentle curve (normal writing ≈ 0.4–0.7). Estimated
+    /// force values (still expecting an update) reuse the last real pressure. Pencils without
+    /// pressure (force 0, e.g. USB-C) and fingers get a constant 0.5.
+    private func pressure(_ t: UITouch) -> Double {
+        guard t.type == .pencil else { return 0.5 }
+        if t.estimatedPropertiesExpectingUpdates.contains(.force) { return lastPressure ?? 0.5 }
+        let f = Double(t.force)
+        guard f > 0 else { return lastPressure ?? 0.5 }
+        let p = min(1, pow(f / 2.0, 0.7))
+        lastPressure = p
+        return p
+    }
 
     private func pagePoint(_ t: UITouch) -> InkPoint {
         let p = t.preciseLocation(in: self)
-        var pressure = 0.5
-        if t.type == .pencil, t.maximumPossibleForce > 0 {
-            pressure = max(0.05, min(1, Double(t.force / t.maximumPossibleForce)))
-        }
-        return InkPoint(x: Double(p.x), y: Double(p.y), pressure: pressure, time: t.timestamp - t0)
+        return InkPoint(x: Double(p.x), y: Double(p.y), pressure: pressure(t), time: t.timestamp - t0)
     }
 
     private func samples(_ touch: UITouch, _ event: UIEvent?) -> [UITouch] {
@@ -410,24 +546,42 @@ final class InkPageView: UIView {
     }
 
     private func handle(_ phase: InkInputGestureRecognizer.Phase, _ touch: UITouch, _ event: UIEvent?) {
-        if mode == .none { setScrollingEnabled(true); return }
-        switch phase {
-        case .began:
+        if phase == .began {
+            guard mode != .none, isInputReady else { setScrollingEnabled(true); return }
+            gestureMode = mode
             t0 = touch.timestamp
+            lastPressure = nil
             setScrollingEnabled(false)
-        case .ended, .cancelled:
-            setScrollingEnabled(true)
-        case .moved:
-            break
         }
-        switch mode {
-        case .none: return
+        guard let gm = gestureMode else { return }      // gesture already finished (tool change / reset)
+        switch gm {
+        case .none: break
         case .ink(let tool, let color, let width): handleInk(phase, touch, event, tool: tool, color: color, width: width)
         case .erasePartial: handlePartialErase(phase, touch, event)
         case .eraseStroke: handleStrokeErase(phase, touch, event)
         case .lasso: handleLasso(phase, touch, event)
         }
+        if phase == .ended || phase == .cancelled {
+            gestureMode = nil
+            setScrollingEnabled(true)
+        }
     }
+
+    /// Ends the running gesture with its own tool: commit what was done so far (or discard).
+    private func finishGesture(commit: Bool) {
+        guard let gm = gestureMode else { return }
+        gestureMode = nil
+        switch gm {
+        case .none: break
+        case .ink: if commit { commitLiveStroke() } else { clearLive() }
+        case .erasePartial: if commit { finishEdit() } else { abandonPartial() }
+        case .eraseStroke: if commit { removeFaded(); onGestureEnd?() } else { unfade() }
+        case .lasso: cancelLasso()
+        }
+        setScrollingEnabled(true)
+    }
+
+    private func abandonGesture() { finishGesture(commit: false) }
 
     private func setScrollingEnabled(_ on: Bool) {
         guard let sv = scrollView else { return }
@@ -464,11 +618,10 @@ final class InkPageView: UIView {
             for t in samples(touch, event) { builder.add(filter.filter(pagePoint(t))) }
             updateLive(touch: touch, event: event)
         case .ended:
-            for t in samples(touch, event) { builder.add(filter.filter(pagePoint(t))) }
-            builder.add(contentsOf: filter.finish())
+            if let event { for t in samples(touch, event) { builder.add(filter.filter(pagePoint(t))) } }
             commitLiveStroke()
         case .cancelled:
-            clearLive()
+            commitLiveStroke()                       // keep what was drawn so far
         }
     }
 
@@ -499,28 +652,29 @@ final class InkPageView: UIView {
     }
 
     private func commitLiveStroke() {
+        builder.add(contentsOf: filter.finish())
         let inputs = builder.inputs
         guard !inputs.isEmpty else { clearLive(); return }
-        let stroke = InkStroke(tool: liveTool, color: liveColor, width: liveWidth, points: inputs).simplified()
+        // Committed from exactly the live points (storage simplification happens at save time),
+        // so the shape does not shift at pen-up.
+        let stroke = InkStroke(tool: liveTool, color: liveColor, width: liveWidth, points: inputs)
         let old = drawing
         drawing.strokes.append(stroke)
-        // The committed stroke stays visible in a pending layer until its tiles are re-drawn
-        // (tiles render asynchronously), so there is no flicker at pen-up.
         let pending = CAShapeLayer()
         pending.frame = bounds
         pending.contentsScale = live.contentsScale
         pending.fillColor = liveColor.uiColor.cgColor
-        pending.path = InkRenderer.outlinePath(stroke.outline())
+        pending.path = pathCache.path(for: stroke)
         pending.actions = ["path": NSNull(), "opacity": NSNull()]
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer.insertSublayer(pending, above: tiles)
         live.path = nil
         predicted.path = nil
         CATransaction.commit()
         builder.reset()
-        syncTiles(invalidate: stroke.bounds.cgRect)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { pending.removeFromSuperlayer() }
+        let rect = stroke.bounds.cgRect
+        syncTiles(invalidate: rect)
+        showPending(pending, covering: rect)
         onCommit?(old, drawing)
         onGestureEnd?()
     }
@@ -532,7 +686,10 @@ final class InkPageView: UIView {
     private func eraserPath(_ touch: UITouch, _ event: UIEvent?) -> [InkVec] {
         var path: [InkVec] = []
         if let lastPoint { path.append(lastPoint) }
-        for t in samples(touch, event) { path.append(pagePoint(t).vec) }
+        for t in samples(touch, event) {
+            let p = t.preciseLocation(in: self)
+            path.append(InkVec(Double(p.x), Double(p.y)))
+        }
         lastPoint = path.last
         return path
     }
@@ -547,11 +704,10 @@ final class InkPageView: UIView {
         case .moved:
             eraseAlong(eraserPath(touch, event))
         case .ended:
-            eraseAlong(eraserPath(touch, event))
+            if event != nil { eraseAlong(eraserPath(touch, event)) }
             finishEdit()
         case .cancelled:
-            if let o = gestureOriginal { setDrawing(o) }
-            gestureOriginal = nil
+            finishEdit()                              // keep the erasing done so far
         }
     }
 
@@ -565,6 +721,15 @@ final class InkPageView: UIView {
         syncTiles(invalidate: dirty)
     }
 
+    private func abandonPartial() {
+        if let o = gestureOriginal {
+            drawing = o
+            syncTiles(invalidate: nil)
+        }
+        gestureOriginal = nil
+        lastPoint = nil
+    }
+
     /// Whole-stroke eraser: touched strokes turn 30 % instantly and are removed on lift.
     private func handleStrokeErase(_ phase: InkInputGestureRecognizer.Phase, _ touch: UITouch, _ event: UIEvent?) {
         switch phase {
@@ -576,7 +741,7 @@ final class InkPageView: UIView {
         case .moved:
             fadeAlong(eraserPath(touch, event))
         case .ended:
-            fadeAlong(eraserPath(touch, event))
+            if event != nil { fadeAlong(eraserPath(touch, event)) }
             if holdsErasePreview, !faded.isEmpty {
                 heldErase = true
             } else {
@@ -584,9 +749,7 @@ final class InkPageView: UIView {
             }
             onGestureEnd?()
         case .cancelled:
-            let dirty = fadedBounds
-            faded = []
-            syncTiles(invalidate: dirty)
+            unfade()
         }
     }
 
@@ -603,6 +766,13 @@ final class InkPageView: UIView {
             let s = drawing.strokes[i]
             if faded.insert(s.id).inserted { dirty = dirty.union(s.bounds.cgRect) }
         }
+        if !dirty.isNull { syncTiles(invalidate: dirty) }
+    }
+
+    private func unfade() {
+        let dirty = fadedBounds
+        faded = []
+        heldErase = false
         if !dirty.isNull { syncTiles(invalidate: dirty) }
     }
 
@@ -633,10 +803,11 @@ final class InkPageView: UIView {
     // MARK: Lasso
 
     private func handleLasso(_ phase: InkInputGestureRecognizer.Phase, _ touch: UITouch, _ event: UIEvent?) {
-        let p = pagePoint(touch).vec
+        let loc = touch.preciseLocation(in: self)
+        let p = InkVec(Double(loc.x), Double(loc.y))
         switch phase {
         case .began:
-            if !selection.isEmpty, selectionRect.insetBy(dx: -12, dy: -12).contains(CGPoint(x: p.x, y: p.y)) {
+            if !selection.isEmpty, selectionRect.insetBy(dx: -12, dy: -12).contains(loc) {
                 beginDrag(at: p)
             } else {
                 clearSelection()
@@ -646,16 +817,24 @@ final class InkPageView: UIView {
             if dragStart != nil {
                 updateDrag(to: p)
             } else {
-                for t in samples(touch, event) { lassoPoints.append(pagePoint(t).vec) }
+                for t in samples(touch, event) {
+                    let q = t.preciseLocation(in: self)
+                    lassoPoints.append(InkVec(Double(q.x), Double(q.y)))
+                }
                 updateLassoLayer()
             }
         case .ended:
             if dragStart != nil { endDrag(at: p) } else { finishLasso() }
         case .cancelled:
-            if dragStart != nil { endDrag(at: dragStart ?? p) }
-            lassoPoints = []
-            lassoLayer.path = nil
+            cancelLasso()
         }
+    }
+
+    /// Ends a lasso gesture without selecting; a running drag is committed where it is.
+    private func cancelLasso() {
+        if dragStart != nil { endDrag(at: dragCurrent ?? dragStart ?? .zero) }
+        lassoPoints = []
+        lassoLayer.path = nil
     }
 
     private func updateLassoLayer() {
@@ -716,7 +895,7 @@ final class InkPageView: UIView {
 
     private func beginDrag(at p: InkVec) {
         dragStart = p
-        dragDelta = .zero
+        dragCurrent = p
         let container = CALayer()
         container.frame = bounds
         container.actions = ["transform": NSNull(), "position": NSNull()]
@@ -725,13 +904,13 @@ final class InkPageView: UIView {
             let l = CAShapeLayer()
             l.frame = bounds
             l.contentsScale = min(scale, 12)
-            l.path = tiles?.cache.path(for: s) ?? InkRenderer.path(for: s, cache: nil)
+            l.path = pathCache.path(for: s)
             l.fillColor = s.color.uiColor.cgColor
             container.addSublayer(l)
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer.insertSublayer(container, above: tiles)
+        if let tiles { layer.insertSublayer(container, above: tiles) } else { layer.insertSublayer(container, at: 0) }
         dragLayer = container
         CATransaction.commit()
         syncTiles(invalidate: selectionRect)          // hide originals in the tiles
@@ -739,11 +918,12 @@ final class InkPageView: UIView {
 
     private func updateDrag(to p: InkVec) {
         guard let start = dragStart, let drag = dragLayer else { return }
-        dragDelta = p - start
+        dragCurrent = p
+        let d = p - start
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        drag.setAffineTransform(CGAffineTransform(translationX: dragDelta.x, y: dragDelta.y))
-        selectionLayer.setAffineTransform(CGAffineTransform(translationX: dragDelta.x, y: dragDelta.y))
+        drag.setAffineTransform(CGAffineTransform(translationX: d.x, y: d.y))
+        selectionLayer.setAffineTransform(CGAffineTransform(translationX: d.x, y: d.y))
         CATransaction.commit()
     }
 
@@ -751,6 +931,7 @@ final class InkPageView: UIView {
         guard let start = dragStart else { return }
         let delta = p - start
         dragStart = nil
+        dragCurrent = nil
         let oldRect = selectionRect
         let old = drawing
         if delta.length > 0.01 {
@@ -760,8 +941,18 @@ final class InkPageView: UIView {
         dragLayer = nil                             // tiles draw the moved strokes again
         selectionLayer.setAffineTransform(.identity)
         updateSelectionRect()
-        syncTiles(invalidate: oldRect.union(selectionRect))
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { drag?.removeFromSuperlayer() }
+        let dirty = oldRect.union(selectionRect)
+        syncTiles(invalidate: dirty)
+        if let drag {
+            // The drag layer stays until the tiles show the moved strokes (no flicker); it is
+            // already detached from `dragLayer`, so the tiles draw the strokes at their new place.
+            drag.removeFromSuperlayer()
+            let moved = CALayer()
+            moved.frame = bounds
+            for sub in drag.sublayers ?? [] { moved.addSublayer(sub) }
+            moved.setAffineTransform(drag.affineTransform())
+            showPending(moved, covering: dirty)
+        }
         if old != drawing { onCommit?(old, drawing) }
     }
 }
