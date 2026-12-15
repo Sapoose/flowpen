@@ -8,10 +8,15 @@ struct EditorToolbar: View {
     @ObservedObject var ai: AIController
     @ObservedObject var settings: AppSettings
     let rootSize: CGSize
-    @Binding var dragOffset: CGSize
+    /// Finger location (root space) while the toolbar is being dragged; nil when docked.
+    @Binding var dragLocation: CGPoint?
+    /// Dock the toolbar would snap to if released now (drives the live layout morph).
+    @Binding var previewDock: AppSettings.ToolbarDock?
     @Binding var isDragging: Bool
 
-    private var isHorizontal: Bool { settings.toolbarDock == .top }
+    /// Layout follows the preview dock while dragging, so the user sees what they'll get.
+    private var effectiveDock: AppSettings.ToolbarDock { previewDock ?? settings.toolbarDock }
+    private var isHorizontal: Bool { effectiveDock == .top }
 
     var body: some View {
         let layout = isHorizontal ? AnyLayout(HStackLayout(spacing: 2)) : AnyLayout(VStackLayout(spacing: 2))
@@ -28,11 +33,11 @@ struct EditorToolbar: View {
             undoButton
             redoButton
         }
-        .padding(6)
-        .editorChrome(radius: Theme.Radius.toolbar)
+        .padding(2)
+        .editorBarChrome(radius: Theme.Radius.toolbar)
         .scaleEffect(isDragging ? 1.03 : 1)
-        .offset(dragOffset)
         .animation(Theme.Motion.snappy, value: isDragging)
+        .animation(Theme.Motion.smooth, value: effectiveDock)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .sensoryFeedback(.selection, trigger: tools.tool)
         .accessibilityElement(children: .contain)
@@ -56,7 +61,12 @@ struct EditorToolbar: View {
                 DragGesture(minimumDistance: 2, coordinateSpace: .named(EditorView.rootSpace))
                     .onChanged { value in
                         if !isDragging { isDragging = true }
-                        dragOffset = value.translation
+                        dragLocation = value.location
+                        let dock = Self.dock(for: value.location, in: rootSize, current: effectiveDock)
+                        if dock != previewDock {
+                            withAnimation(Theme.Motion.smooth) { previewDock = dock }
+                            UISelectionFeedbackGenerator().selectionChanged()
+                        }
                     }
                     .onEnded { value in
                         finishDrag(at: value.location)
@@ -66,14 +76,23 @@ struct EditorToolbar: View {
             .accessibilityLabel(Text("Move toolbar", tableName: "Editor"))
     }
 
+    /// Live dock while dragging: near the left/right edge → vertical; elsewhere → top.
+    /// Small hysteresis so the layout doesn't flicker at the boundary.
+    static func dock(for p: CGPoint, in size: CGSize, current: AppSettings.ToolbarDock) -> AppSettings.ToolbarDock {
+        let enter: CGFloat = 0.16, leave: CGFloat = 0.22
+        let left = current == .left ? leave : enter
+        let right = current == .right ? leave : enter
+        if p.x < size.width * left { return .left }
+        if p.x > size.width * (1 - right) { return .right }
+        return .top
+    }
+
     private func finishDrag(at location: CGPoint) {
-        let targets = DockTargets.anchors(in: rootSize)
-        let nearest = targets.min { a, b in
-            hypot(a.1.x - location.x, a.1.y - location.y) < hypot(b.1.x - location.x, b.1.y - location.y)
-        }?.0 ?? settings.toolbarDock
+        let nearest = Self.dock(for: location, in: rootSize, current: effectiveDock)
         withAnimation(Theme.Motion.smooth) {
             settings.toolbarDock = nearest
-            dragOffset = .zero
+            dragLocation = nil
+            previewDock = nil
             isDragging = false
         }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -272,7 +291,7 @@ struct DockTargets: View {
 
     static func anchors(in size: CGSize) -> [(AppSettings.ToolbarDock, CGPoint)] {
         [
-            (.top, CGPoint(x: size.width / 2, y: EditorChrome.top + EditorChrome.bubbleHeight + EditorChrome.rowGap + 28)),
+            (.top, CGPoint(x: size.width / 2, y: EditorChrome.top + EditorChrome.barHeight / 2)),
             (.left, CGPoint(x: 12 + 28, y: size.height / 2)),
             (.right, CGPoint(x: size.width - 12 - 28, y: size.height / 2))
         ]
@@ -282,8 +301,8 @@ struct DockTargets: View {
         let horizontalLength = min(520, size.width - 160)
         let verticalLength = min(560, size.height - 200)
         ZStack {
-            target.frame(width: horizontalLength, height: 56)
-                .position(x: size.width / 2, y: EditorChrome.top + EditorChrome.bubbleHeight + EditorChrome.rowGap + 28)
+            target.frame(width: horizontalLength, height: EditorChrome.barHeight)
+                .position(x: size.width / 2, y: EditorChrome.top + EditorChrome.barHeight / 2)
             target.frame(width: 56, height: verticalLength)
                 .position(x: 12 + 28, y: size.height / 2)
             target.frame(width: 56, height: verticalLength)

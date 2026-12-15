@@ -34,10 +34,12 @@ struct AIOverlay: View {
                         .accessibilityHidden(true)
                 }
 
-                if let sel = controller.selection, !sel.isFullPage,
+                if let sel = controller.selection,
                    controller.chipsVisible || controller.answerVisible {
-                    AISelectionOutline(controller: controller, selection: sel)
+                    AISelectionOutline(controller: controller, selection: sel, bounds: geo.size)
                         .allowsHitTesting(false)
+                        // New selection → fresh view, so the full-page scan replays.
+                        .id(controller.chipsGeneration)
                 }
 
                 if controller.chipsVisible {
@@ -328,7 +330,10 @@ struct AISelectionOutline: View {
     static let cobalt = Color(hex: 0x2F3FD0)
     @ObservedObject var controller: AIController
     let selection: AISelection
+    /// Overlay size (the visible area), to scan only the visible part of the page.
+    var bounds: CGSize = .zero
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var start = Date()
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: false)) { ctx in
@@ -336,7 +341,9 @@ struct AISelectionOutline: View {
                 let t = ctx.date.timeIntervalSinceReferenceDate
                 let thinking = controller.phase == .thinking
                 let breathe = thinking && !reduceMotion ? 0.55 + 0.45 * (0.5 + 0.5 * sin(t * 2 * .pi / 1.6)) : 1
-                if let loop = screenLoop(screenRegion: r) {
+                if selection.isFullPage {
+                    fullPage(r, elapsed: ctx.date.timeIntervalSince(start), breathe: breathe)
+                } else if let loop = screenLoop(screenRegion: r) {
                     freehand(loop: loop, box: r).opacity(breathe)
                 } else {
                     rectOnly(r.insetBy(dx: -10, dy: -10)).opacity(breathe)
@@ -354,17 +361,61 @@ struct AISelectionOutline: View {
                                  y: r.minY + ($0.y - selection.region.minY) * sy) }
     }
 
-    private var stamp: some View {
+    private var stamp: some View { stampLabel(AIL.t("Selection")) }
+
+    private func stampLabel(_ text: String) -> some View {
         HStack(spacing: 3) {
             Image("FlowNib")
                 .renderingMode(.template)
                 .resizable()
                 .scaledToFit()
                 .frame(width: 11, height: 11)
-            Text(AIL.t("Selection"))
+            Text(text)
         }
         .aiStamp()
         .fixedSize()
+    }
+
+    /// Whole page: a cobalt scan band sweeps down the visible page (~0.6 s, ease-in-out), then the
+    /// page outline + FULL PAGE stamp fade in and stay. Reduce Motion: outline fades in only.
+    @ViewBuilder
+    private func fullPage(_ page: CGRect, elapsed: TimeInterval, breathe: Double) -> some View {
+        let screen = CGRect(origin: .zero, size: bounds)
+        let visible = bounds == .zero ? page : page.intersection(screen.insetBy(dx: 0, dy: 0))
+        if !visible.isNull, visible.height > 1 {
+            let scanDuration = 0.6
+            let p = min(1, max(0, elapsed / scanDuration))
+            let eased = p < 0.5 ? 2 * p * p : 1 - pow(-2 * p + 2, 2) / 2
+            let outlineIn = reduceMotion ? min(1, elapsed / 0.3) : min(1, max(0, (elapsed - 0.4) / 0.3))
+            let inset = page.insetBy(dx: -6, dy: -6)
+            ZStack(alignment: .topLeading) {
+                if !reduceMotion && p < 1 {
+                    let band: CGFloat = min(120, visible.height * 0.18)
+                    let y = visible.minY - band + (visible.height + band) * eased
+                    LinearGradient(colors: [Self.cobalt.opacity(0), Self.cobalt.opacity(0.18), Self.cobalt.opacity(0)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(width: visible.width, height: band)
+                        .offset(x: visible.minX, y: y)
+                        .mask(alignment: .topLeading) {
+                            Rectangle().frame(width: visible.width, height: visible.height)
+                                .offset(x: visible.minX, y: visible.minY)
+                        }
+                        .opacity(p > 0.85 ? (1 - p) / 0.15 : 1)
+                }
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Self.cobalt.opacity(0.03))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(Self.cobalt, style: StrokeStyle(lineWidth: Theme.Line.aiOutline, dash: Theme.Line.aiDash)))
+                    .frame(width: inset.width, height: inset.height)
+                    .offset(x: inset.minX, y: inset.minY)
+                    .opacity(outlineIn * breathe)
+                // Stamp at the top-left of the visible part of the page, so it's always on screen.
+                stampLabel(AIL.t("Full page"))
+                    .offset(x: max(inset.minX, 0) + 8, y: max(inset.minY, visible.minY + EditorChrome.panelTop + 12) - 9)
+                    .opacity(outlineIn)
+            }
+            .frame(width: max(bounds.width, 1), height: max(bounds.height, 1), alignment: .topLeading)
+        }
     }
 
     /// The exact loop the student drew (main highlight) over the faint box that is actually sent.

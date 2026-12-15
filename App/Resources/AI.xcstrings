@@ -351,6 +351,16 @@
         }
       }
     },
+    "Full page": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tam sayfa"
+          }
+        }
+      }
+    },
     "Graph": {
       "localizations": {
         "tr": {

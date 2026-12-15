@@ -195,6 +195,7 @@ final class AIController: ObservableObject, AISelectionHandling {
         if isOffline { offlineNudge += 1; warn() }
         let size = provider?.pageSize(of: pageID) ?? CGSize(width: 612, height: 792)
         selection = AISelection(pageID: pageID, region: CGRect(origin: .zero, size: size), isFullPage: true)
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.7)
         showChips()
     }
 

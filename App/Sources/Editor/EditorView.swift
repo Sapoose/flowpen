@@ -11,14 +11,13 @@ struct EditorView: View {
     @ObservedObject private var settings = AppSettings.shared
     @Environment(\.dismiss) private var dismiss
 
-    @State private var leadingBubbleWidth: CGFloat = 240
-    @State private var trailingBubbleWidth: CGFloat = 190
-    @State private var toolbarWidth: CGFloat = 460
-    @State private var toolbarDrag: CGSize = .zero
+    /// Measured long side of the tool toolbar (same in horizontal and vertical layouts).
+    @State private var toolbarLength: CGFloat = 440
+    @State private var toolbarDragLocation: CGPoint?
+    @State private var toolbarPreviewDock: AppSettings.ToolbarDock?
     @State private var isDraggingToolbar = false
     @State private var isRenaming = false
     @State private var renameText = ""
-    @FocusState private var renameFocused: Bool
 
     init(notebook: Notebook) {
         _editor = StateObject(wrappedValue: EditorController(notebook: notebook))
@@ -34,7 +33,7 @@ struct EditorView: View {
                     DockTargets(size: geo.size)
                 }
 
-                topBubbles(size: geo.size)
+                topRow(size: geo.size)
 
                 sidePanel
 
@@ -88,9 +87,18 @@ struct EditorView: View {
         .background(Theme.Colors.canvas.ignoresSafeArea())
         .onChange(of: settings.toolbarDockRaw) { editor.applyTopInset() }
         .onPreferenceChange(BubbleWidthKey.self) { widths in
-            if let w = widths["leading"], abs(w - leadingBubbleWidth) > 0.5 { leadingBubbleWidth = w }
-            if let w = widths["trailing"], abs(w - trailingBubbleWidth) > 0.5 { trailingBubbleWidth = w }
-            if let w = widths["toolbar"], abs(w - toolbarWidth) > 0.5, !isDraggingToolbar { toolbarWidth = w }
+            if let w = widths["toolbar"], abs(w - toolbarLength) > 0.5, !isDraggingToolbar { toolbarLength = w }
+        }
+        .onAppear { editor.topChromeInset = EditorChrome.top + EditorChrome.barHeight; editor.applyTopInset() }
+        .alert(Text("Rename notebook", tableName: "Editor"), isPresented: $isRenaming) {
+            TextField(String(localized: "Notebook name", table: "Editor"), text: $renameText)
+                .accessibilityIdentifier("editorTitleField")
+            Button {
+                editor.rename(renameText)
+            } label: {
+                Text("Save", tableName: "Editor")
+            }
+            Button(role: .cancel) {} label: { Text("Cancel", tableName: "Editor") }
         }
         .onChange(of: settings.useClassicInk) { editor.inkModeDidChange() }
         // Not teardown here: a full-screen presentation on top (Settings) also fires onDisappear,
@@ -161,184 +169,191 @@ struct EditorView: View {
         }
     }
 
-    // MARK: Toolbar placement
+    // MARK: Top row (one slim row: back · title · toolbar · actions; pages scroll underneath)
 
-    /// Docked-top toolbar fits in the row between the two top bubbles (landscape), otherwise it
-    /// sits just below them (portrait).
-    private func toolbarInline(_ size: CGSize) -> Bool {
-        let gap: CGFloat = 12
-        let free = size.width - EditorChrome.margin * 2 - leadingBubbleWidth - trailingBubbleWidth
-            - leadingPanelWidth - trailingPanelWidth - gap * 2
-        return toolbarWidth <= free
+    private struct RowLayout {
+        var compact: Bool          // thumbnails + AI history moved into the More menu
+        var titleWidth: CGFloat    // 0 = title hidden
+        var toolbarCenterX: CGFloat
+        var trailingWidth: CGFloat
     }
 
-    /// Height of the floating chrome at the top (from the safe-area top), used for the PDF's top
-    /// content inset and the dock target.
-    private func topChromeHeight(_ size: CGSize) -> CGFloat {
-        let base = EditorChrome.top + EditorChrome.bubbleHeight
-        guard settings.toolbarDock == .top, !toolbarInline(size) else { return base }
-        return base + EditorChrome.rowGap + EditorChrome.bubbleHeight
-    }
-
-    @ViewBuilder
-    private func toolbar(size: CGSize) -> some View {
-        let dock = settings.toolbarDock
-        let inline = toolbarInline(size)
-        // Inline: centred in the free space between the bubbles.
-        let leftEdge = EditorChrome.margin + leadingBubbleWidth
-        let rightEdge = size.width - EditorChrome.margin - trailingBubbleWidth
-        let inlineOffset = (leftEdge + rightEdge) / 2 - size.width / 2
-        EditorToolbar(tools: editor.tools, editor: editor, ai: ai, settings: settings,
-                      rootSize: size, dragOffset: $toolbarDrag, isDragging: $isDraggingToolbar)
-            .background(GeometryReader { g in
-                Color.clear.preference(key: BubbleWidthKey.self,
-                                       value: ["toolbar": dock == .top ? g.size.width : max(g.size.width, g.size.height)])
-            })
-            .offset(x: dock == .top && inline ? inlineOffset : 0)
-            .frame(maxWidth: .infinity, maxHeight: .infinity,
-                   alignment: dock == .top ? .top : (dock == .left ? .leading : .trailing))
-            .padding(.top, dock == .top
-                     ? (inline ? EditorChrome.top : EditorChrome.top + EditorChrome.bubbleHeight + EditorChrome.rowGap)
-                     : EditorChrome.top + EditorChrome.bubbleHeight)
-            .padding(.leading, dock == .left ? EditorChrome.margin : (dock == .top && !inline ? leadingPanelWidth : 0))
-            .padding(.trailing, dock == .right ? EditorChrome.margin : (dock == .top && !inline ? trailingPanelWidth : 0))
-            .animation(Theme.Motion.smooth, value: dock)
-            .animation(Theme.Motion.smooth, value: inline)
-            .onAppear { editor.topChromeInset = topChromeHeight(size); editor.applyTopInset() }
-            .onChange(of: topChromeHeight(size)) { editor.topChromeInset = topChromeHeight(size); editor.applyTopInset() }
-    }
-
-    // MARK: Top bubbles (floating chrome; pages scroll underneath)
-
-    private func topBubbles(size: CGSize) -> some View {
-        HStack(alignment: .top, spacing: 0) {
-            leadingBubble(maxTitle: min(260, size.width * 0.28))
-            Spacer(minLength: 12)
-            trailingBubble
+    /// Everything stays in one row: first the title shrinks/hides, then less-used actions move
+    /// into the More menu (never a second row).
+    private func rowLayout(_ size: CGSize) -> RowLayout {
+        let m = EditorChrome.margin, gap: CGFloat = 8
+        let back = EditorChrome.barHeight
+        let toolbarInRow = (toolbarPreviewDock ?? settings.toolbarDock) == .top
+        let tb = toolbarInRow ? toolbarLength : 0
+        func extra(_ trailing: CGFloat) -> CGFloat { size.width - 2 * m - back - trailing - gap * 2 - tb }
+        var compact = false
+        var trailing = EditorChrome.trailingFull
+        var e = extra(trailing)
+        if e < 0 {
+            compact = true
+            trailing = EditorChrome.trailingCompact
+            e = extra(trailing)
         }
+        let titleW: CGFloat = e >= 70 ? min(170, e - gap) : 0
+        let left = m + back + gap + (titleW > 0 ? titleW + gap : 0)
+        let right = size.width - m - trailing - gap
+        return RowLayout(compact: compact, titleWidth: titleW, toolbarCenterX: (left + right) / 2, trailingWidth: trailing)
+    }
+
+    private func topRow(size: CGSize) -> some View {
+        let layout = rowLayout(size)
+        return HStack(alignment: .center, spacing: 8) {
+            backButton
+            if layout.titleWidth > 0 {
+                Text(editor.title)
+                    .font(Theme.Font.subhead)
+                    .foregroundStyle(Theme.Colors.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: layout.titleWidth, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { beginRename() }
+                    .accessibilityIdentifier("editorTitle")
+                    .accessibilityAddTraits(.isButton)
+            }
+            Spacer(minLength: 0)
+            actionsCapsule(compact: layout.compact)
+        }
+        .frame(height: EditorChrome.barHeight)
         .padding(.horizontal, EditorChrome.margin)
         .padding(.top, EditorChrome.top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
-    private func leadingBubble(maxTitle: CGFloat) -> some View {
-        HStack(spacing: 2) {
-            Button(action: close) {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Theme.Colors.textPrimary)
-                    .frame(width: Theme.Size.hitTarget, height: Theme.Size.hitTarget)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("backButton")
-            .accessibilityLabel(Text("Back", tableName: "Editor"))
-
-            titleView
-                .frame(maxWidth: maxTitle, alignment: .leading)
-                .padding(.trailing, 12)
+    private var backButton: some View {
+        Button(action: close) {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Theme.Colors.textPrimary)
+                .frame(width: Theme.Size.hitTarget, height: Theme.Size.hitTarget)
+                .contentShape(Rectangle())
         }
-        .padding(4)
-        .frame(height: EditorChrome.bubbleHeight)
-        .editorChrome(radius: Theme.Radius.toolbar)
-        .fixedSize(horizontal: true, vertical: false)
-        .background(GeometryReader { g in
-            Color.clear.preference(key: BubbleWidthKey.self, value: ["leading": g.size.width])
-        })
+        .buttonStyle(.plain)
+        .frame(width: EditorChrome.barHeight, height: EditorChrome.barHeight)
+        .editorBarChrome(radius: EditorChrome.barHeight / 2)
+        .accessibilityIdentifier("backButton")
+        .accessibilityLabel(Text("Back", tableName: "Editor"))
     }
 
-    private var trailingBubble: some View {
-        HStack(spacing: 2) {
+    private func actionsCapsule(compact: Bool) -> some View {
+        HStack(spacing: 0) {
             BarIconButton(symbol: "magnifyingglass", id: "searchButton",
                           label: Text("Search", tableName: "Editor")) {
                 toggle(.search)
             }
-
-            BarIconButton(symbol: "square.grid.2x2", id: "thumbnailsButton",
-                          label: Text("Pages", tableName: "Editor")) {
-                toggle(.thumbnails)
-            }
-
-            BarIconButton(symbol: "bubble.left.and.text.bubble.right", id: "aiHistoryButton",
-                          label: Text("AI history", tableName: "Editor"), tint: Theme.Colors.aiLine) {
-                toggle(.aiHistory)
-            }
-
-            Menu {
-                Button {
-                    editor.insertBlankPageAfterCurrent()
-                } label: {
-                    Label { Text("Insert blank page", tableName: "Editor") } icon: { Image(systemName: "doc.badge.plus") }
+            if !compact {
+                BarIconButton(symbol: "square.grid.2x2", id: "thumbnailsButton",
+                              label: Text("Pages", tableName: "Editor")) {
+                    toggle(.thumbnails)
                 }
-                .accessibilityIdentifier("insertBlankPage")
-                Toggle(isOn: $settings.useClassicInk) {
-                    Label { Text("Classic pen (PencilKit)", tableName: "Editor") } icon: { Image(systemName: "pencil.and.scribble") }
+                BarIconButton(symbol: "bubble.left.and.text.bubble.right", id: "aiHistoryButton",
+                              label: Text("AI history", tableName: "Editor"), tint: Theme.Colors.aiLine) {
+                    toggle(.aiHistory)
                 }
-                .accessibilityIdentifier("classicInkToggle")
-                Button {
-                    endEditing()
-                    editor.activeSidePanel = nil
-                    // Presented by UIKit from the top view controller once the menu has finished
-                    // dismissing (retries while a presentation/dismissal is in progress).
-                    editor.presentSettings()
-                } label: {
-                    Label { Text("Settings", tableName: "Editor") } icon: { Image(systemName: "gearshape") }
-                }
-                .accessibilityIdentifier("editorSettings")
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(Theme.Colors.textSecondary)
-                    .frame(width: Theme.Size.hitTarget, height: Theme.Size.hitTarget)
-                    .contentShape(Rectangle())
             }
-            .accessibilityIdentifier("moreMenu")
-            .accessibilityLabel(Text("More", tableName: "Editor"))
+            moreMenu(compact: compact)
         }
-        .padding(4)
-        .frame(height: EditorChrome.bubbleHeight)
-        .editorChrome(radius: Theme.Radius.toolbar)
+        .padding(2)
+        .frame(height: EditorChrome.barHeight)
+        .editorBarChrome(radius: Theme.Radius.toolbar)
         .fixedSize()
-        .background(GeometryReader { g in
-            Color.clear.preference(key: BubbleWidthKey.self, value: ["trailing": g.size.width])
-        })
     }
 
-    @ViewBuilder
-    private var titleView: some View {
-        if isRenaming {
-            TextField(String(localized: "Notebook name", table: "Editor"), text: $renameText)
-                .font(Theme.Font.headline)
-                .textFieldStyle(.plain)
-                .focused($renameFocused)
-                .submitLabel(.done)
-                .onSubmit(commitRename)
-                .frame(maxWidth: 320)
-                .onChange(of: renameFocused) {
-                    if !renameFocused { commitRename() }
+    private func moreMenu(compact: Bool) -> some View {
+        Menu {
+            if compact {
+                Button { toggle(.thumbnails) } label: {
+                    Label { Text("Pages", tableName: "Editor") } icon: { Image(systemName: "square.grid.2x2") }
                 }
-                .accessibilityIdentifier("editorTitleField")
-        } else {
-            Text(editor.title)
-                .font(Theme.Font.headline)
-                .foregroundStyle(Theme.Colors.textPrimary)
-                .lineLimit(1)
+                .accessibilityIdentifier("thumbnailsButton")
+                Button { toggle(.aiHistory) } label: {
+                    Label { Text("AI history", tableName: "Editor") } icon: { Image(systemName: "bubble.left.and.text.bubble.right") }
+                }
+                .accessibilityIdentifier("aiHistoryButton")
+                Divider()
+            }
+            Button { beginRename() } label: {
+                Label { Text("Rename", tableName: "Editor") } icon: { Image(systemName: "pencil") }
+            }
+            .accessibilityIdentifier("renameNotebook")
+            Button {
+                editor.insertBlankPageAfterCurrent()
+            } label: {
+                Label { Text("Insert blank page", tableName: "Editor") } icon: { Image(systemName: "doc.badge.plus") }
+            }
+            .accessibilityIdentifier("insertBlankPage")
+            Toggle(isOn: $settings.useClassicInk) {
+                Label { Text("Classic pen (PencilKit)", tableName: "Editor") } icon: { Image(systemName: "pencil.and.scribble") }
+            }
+            .accessibilityIdentifier("classicInkToggle")
+            Button {
+                endEditing()
+                editor.activeSidePanel = nil
+                // Presented by UIKit from the top view controller once the menu has finished
+                // dismissing (retries while a presentation/dismissal is in progress).
+                editor.presentSettings()
+            } label: {
+                Label { Text("Settings", tableName: "Editor") } icon: { Image(systemName: "gearshape") }
+            }
+            .accessibilityIdentifier("editorSettings")
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(Theme.Colors.textSecondary)
+                .frame(width: Theme.Size.hitTarget, height: Theme.Size.hitTarget)
                 .contentShape(Rectangle())
-                .onTapGesture {
-                    renameText = editor.title
-                    isRenaming = true
-                    DispatchQueue.main.async { renameFocused = true }
-                }
-                .accessibilityIdentifier("editorTitle")
-                .accessibilityAddTraits(.isButton)
+        }
+        .accessibilityIdentifier("moreMenu")
+        .accessibilityLabel(Text("More", tableName: "Editor"))
+    }
+
+    private func beginRename() {
+        endEditing()
+        renameText = editor.title
+        isRenaming = true
+    }
+
+    // MARK: Toolbar placement
+
+    /// One toolbar view in every state (docked, dragging, morphing) so the drag gesture is never
+    /// interrupted; only its position and layout change.
+    private func toolbarCenter(_ size: CGSize) -> CGPoint {
+        let half = EditorChrome.barHeight / 2
+        let rowBottom = EditorChrome.top + EditorChrome.barHeight
+        if let loc = toolbarDragLocation {
+            // Grabber (leading end) stays under the finger.
+            let horizontal = (toolbarPreviewDock ?? settings.toolbarDock) == .top
+            return horizontal
+                ? CGPoint(x: loc.x + toolbarLength / 2 - 11, y: loc.y)
+                : CGPoint(x: loc.x, y: loc.y + toolbarLength / 2 - 11)
+        }
+        switch settings.toolbarDock {
+        case .top:
+            return CGPoint(x: rowLayout(size).toolbarCenterX, y: EditorChrome.top + half)
+        case .left:
+            return CGPoint(x: EditorChrome.margin + half, y: rowBottom + (size.height - rowBottom) / 2)
+        case .right:
+            return CGPoint(x: size.width - EditorChrome.margin - half, y: rowBottom + (size.height - rowBottom) / 2)
         }
     }
 
-    private func commitRename() {
-        guard isRenaming else { return }
-        isRenaming = false
-        editor.rename(renameText)
+    private func toolbar(size: CGSize) -> some View {
+        EditorToolbar(tools: editor.tools, editor: editor, ai: ai, settings: settings, rootSize: size,
+                      dragLocation: $toolbarDragLocation, previewDock: $toolbarPreviewDock,
+                      isDragging: $isDraggingToolbar)
+            .fixedSize()
+            .background(GeometryReader { g in
+                Color.clear.preference(key: BubbleWidthKey.self, value: ["toolbar": max(g.size.width, g.size.height)])
+            })
+            .position(toolbarCenter(size))
+            .animation(isDraggingToolbar ? nil : Theme.Motion.smooth, value: settings.toolbarDock)
+            .animation(isDraggingToolbar ? nil : Theme.Motion.smooth, value: rowLayout(size).toolbarCenterX)
     }
 
     private func close() {
@@ -390,15 +405,17 @@ func endEditing() {
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
 }
 
-/// Geometry of the floating top chrome (points below the safe-area top).
+/// Geometry of the single top row (points below the safe-area top).
 enum EditorChrome {
     static let margin: CGFloat = 12
     static let top: CGFloat = 10
-    /// 44 pt targets + 4 pt padding each side, same as the tool toolbar.
-    static let bubbleHeight: CGFloat = 52
-    static let rowGap: CGFloat = 10
-    /// Where side panels start (below the bubbles).
-    static var panelTop: CGFloat { top + bubbleHeight + 8 }
+    /// 44 pt targets + 2 pt padding each side (back button, toolbar, actions capsule).
+    static let barHeight: CGFloat = 48
+    /// Actions capsule widths: search, pages, AI history, more — or search + more when compact.
+    static let trailingFull: CGFloat = 4 * 44 + 4
+    static let trailingCompact: CGFloat = 2 * 44 + 4
+    /// Where side panels start (below the row).
+    static var panelTop: CGFloat { top + barHeight + 8 }
 }
 
 /// Measured widths of the top bubbles and the toolbar (keys "leading", "trailing", "toolbar").

@@ -361,6 +361,26 @@
         }
       }
     },
+    "Rename": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yeniden adlandır"
+          }
+        }
+      }
+    },
+    "Rename notebook": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Defteri yeniden adlandır"
+          }
+        }
+      }
+    },
     "Return to pen": {
       "localizations": {
         "tr": {
@@ -377,6 +397,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "ÇÖZÜM ALANI"
+          }
+        }
+      }
+    },
+    "Save": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kaydet"
           }
         }
       }

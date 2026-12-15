@@ -403,6 +403,11 @@ final class InkPageView: UIView {
     private var lassoPoints: [InkVec] = []
     private var selection: Set<UUID> = []
     private var selectionRect: CGRect = .null
+    /// Closed outline of the selection (the lasso shape the user drew, or the marquee rectangle).
+    private var selectionOutline: [InkVec] = []
+    private let trailEdge = CAShapeLayer()
+    private let trailFill = CAShapeLayer()
+    private var trailPoints: [CGPoint] = []
     private var dragStart: InkVec?
     private var dragCurrent: InkVec?
 
@@ -422,15 +427,26 @@ final class InkPageView: UIView {
         lassoLayer.strokeColor = UIColor(white: 0.25, alpha: 0.8).cgColor
         lassoLayer.lineDashPattern = [5, 4]
         lassoLayer.actions = ["path": NSNull()]
-        selectionLayer.fillColor = UIColor(Theme.Colors.accent).withAlphaComponent(0.05).cgColor
-        selectionLayer.strokeColor = UIColor(Theme.Colors.accent).withAlphaComponent(0.6).cgColor
+        selectionLayer.fillColor = UIColor(Theme.Colors.accent).withAlphaComponent(0.04).cgColor
+        selectionLayer.strokeColor = UIColor(Theme.Colors.accent).withAlphaComponent(0.75).cgColor
         selectionLayer.lineDashPattern = [6, 4]
-        selectionLayer.actions = ["path": NSNull()]
+        selectionLayer.lineJoin = .round
+        selectionLayer.actions = ["path": NSNull(), "transform": NSNull()]
+        // Eraser trail: soft paper-coloured brush with a faint grey edge, under the Pencil tip.
+        for (l, color) in [(trailEdge, UIColor(white: 0.45, alpha: 0.22)), (trailFill, UIColor(white: 1, alpha: 0.7))] {
+            l.fillColor = nil
+            l.strokeColor = color.cgColor
+            l.lineCap = .round
+            l.lineJoin = .round
+            l.actions = ["path": NSNull(), "lineWidth": NSNull(), "opacity": NSNull()]
+        }
         resumeTiles()
         layer.addSublayer(live)
         layer.addSublayer(predicted)
         layer.addSublayer(lassoLayer)
         layer.addSublayer(selectionLayer)
+        layer.addSublayer(trailEdge)
+        layer.addSublayer(trailFill)
         input.cancelsTouchesInView = true
         input.delaysTouchesBegan = false
         input.isEnabled = false
@@ -446,7 +462,7 @@ final class InkPageView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let tiles, tiles.frame != bounds { tiles.frame = bounds }
-        for l in [live, predicted, lassoLayer, selectionLayer] where l.frame != bounds { l.frame = bounds }
+        for l in [live, predicted, lassoLayer, selectionLayer, trailEdge, trailFill] where l.frame != bounds { l.frame = bounds }
         CATransaction.commit()
     }
 
@@ -623,6 +639,7 @@ final class InkPageView: UIView {
         if phase == .ended || phase == .cancelled {
             gestureMode = nil
             setScrollingEnabled(true)
+            if !trailPoints.isEmpty { endTrail() }
         }
     }
 
@@ -633,8 +650,8 @@ final class InkPageView: UIView {
         switch gm {
         case .none: break
         case .ink: if commit { commitLiveStroke() } else { clearLive() }
-        case .erasePartial: if commit { finishEdit() } else { abandonPartial() }
-        case .eraseStroke: if commit { removeFaded(); onGestureEnd?() } else { unfade() }
+        case .erasePartial: endTrail(); if commit { finishEdit() } else { abandonPartial() }
+        case .eraseStroke: endTrail(); if commit { removeFaded(); onGestureEnd?() } else { unfade() }
         case .lasso: cancelLasso()
         }
         setScrollingEnabled(true)
@@ -749,9 +766,55 @@ final class InkPageView: UIView {
         for t in samples(touch, event) {
             let p = t.preciseLocation(in: self)
             path.append(InkVec(Double(p.x), Double(p.y)))
+            trailPoints.append(p)
         }
         lastPoint = path.last
+        updateTrail()
         return path
+    }
+
+    /// Short trail (last ~14 samples) showing the eraser's reach; always visible while erasing,
+    /// even if nothing is hit.
+    private func updateTrail() {
+        if trailPoints.count > 14 { trailPoints.removeFirst(trailPoints.count - 14) }
+        guard let first = trailPoints.first else { return }
+        let path = CGMutablePath()
+        path.move(to: first)
+        for p in trailPoints.dropFirst() { path.addLine(to: p) }
+        if trailPoints.count == 1 { path.addLine(to: first) }
+        let w = CGFloat(eraserRadius * 2)
+        let scale = max(displayScale, 0.1)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        trailFill.removeAnimation(forKey: "fade")
+        trailEdge.removeAnimation(forKey: "fade")
+        trailFill.opacity = 1
+        trailEdge.opacity = 1
+        trailFill.lineWidth = w
+        trailEdge.lineWidth = w + 2 / scale
+        trailFill.path = path
+        trailEdge.path = path
+        CATransaction.commit()
+    }
+
+    private func endTrail() {
+        trailPoints = []
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.15)
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.duration = 0.15
+        for l in [trailFill, trailEdge] {
+            l.add(fade, forKey: "fade")
+            l.opacity = 0
+        }
+        CATransaction.setCompletionBlock { [weak self] in
+            guard let self, self.trailPoints.isEmpty else { return }
+            self.trailFill.path = nil
+            self.trailEdge.path = nil
+        }
+        CATransaction.commit()
     }
 
     /// Partial (pixel) eraser: strokes are cut immediately as the Pencil moves.
@@ -872,7 +935,7 @@ final class InkPageView: UIView {
         let p = InkVec(Double(loc.x), Double(loc.y))
         switch phase {
         case .began:
-            if !selection.isEmpty, selectionRect.insetBy(dx: -12, dy: -12).contains(loc) {
+            if !selection.isEmpty, selectionContains(loc) {
                 beginDrag(at: p)
             } else {
                 clearSelection()
@@ -935,24 +998,57 @@ final class InkPageView: UIView {
         lassoLayer.path = nil
         guard !picked.isEmpty else { return }
         selection = Set(picked.map { drawing.strokes[$0].id })
+        selectionOutline = polygon
         updateSelectionRect()
+    }
+
+    /// Inside the drawn outline, or near the selected strokes.
+    private func selectionContains(_ p: CGPoint) -> Bool {
+        if selectionRect.insetBy(dx: -12, dy: -12).contains(p),
+           selectionOutline.count < 3 || InkMath.polygonContains(selectionOutline, InkVec(Double(p.x), Double(p.y))) {
+            return true
+        }
+        return selectionRect.insetBy(dx: -4, dy: -4).contains(p)
     }
 
     private func updateSelectionRect() {
         var r = CGRect.null
         for s in drawing.strokes where selection.contains(s.id) { r = r.union(s.bounds.cgRect) }
         selectionRect = r
-        guard !r.isNull else { selectionLayer.path = nil; return }
+        guard !r.isNull else { selectionLayer.path = nil; selectionLayer.removeAnimation(forKey: "ants"); return }
         let scale = max(displayScale, 0.1)
+        let path: CGPath
+        if selectionOutline.count >= 3 {
+            // The lasso shape the user drew (closed), smoothed a little.
+            let m = CGMutablePath()
+            m.move(to: CGPoint(x: selectionOutline[0].x, y: selectionOutline[0].y))
+            for v in selectionOutline.dropFirst() { m.addLine(to: CGPoint(x: v.x, y: v.y)) }
+            m.closeSubpath()
+            path = m
+        } else {
+            path = UIBezierPath(roundedRect: r.insetBy(dx: -6 / scale, dy: -6 / scale), cornerRadius: 6 / scale).cgPath
+        }
+        let dash = 6 / scale, gap = 4 / scale
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         selectionLayer.lineWidth = 1.5 / scale
-        selectionLayer.lineDashPattern = [NSNumber(value: Double(6 / scale)), NSNumber(value: Double(4 / scale))]
-        selectionLayer.path = UIBezierPath(roundedRect: r.insetBy(dx: -6 / scale, dy: -6 / scale),
-                                           cornerRadius: 6 / scale).cgPath
+        selectionLayer.lineDashPattern = [NSNumber(value: Double(dash)), NSNumber(value: Double(gap))]
+        selectionLayer.path = path
+        CATransaction.commit()
+        // Marching ants.
+        let ants = CABasicAnimation(keyPath: "lineDashPhase")
+        ants.fromValue = 0
+        ants.toValue = -(dash + gap)
+        ants.duration = 0.5
+        ants.repeatCount = .infinity
+        selectionLayer.add(ants, forKey: "ants")
     }
 
     func clearSelection() {
         selection = []
         selectionRect = .null
+        selectionOutline = []
+        selectionLayer.removeAnimation(forKey: "ants")
         selectionLayer.path = nil
         lassoLayer.path = nil
         lassoPoints = []
@@ -1001,6 +1097,7 @@ final class InkPageView: UIView {
         let old = drawing
         if delta.length > 0.01 {
             drawing = drawing.translating(strokeIDs: selection, by: delta)
+            selectionOutline = selectionOutline.map { $0 + delta }
         }
         let drag = dragLayer
         dragLayer = nil                             // tiles draw the moved strokes again

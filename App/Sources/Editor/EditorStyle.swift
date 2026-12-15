@@ -27,3 +27,21 @@ struct Hairline: View {
             .frame(width: vertical ? Theme.Line.rule : length, height: vertical ? length : Theme.Line.rule)
     }
 }
+
+extension View {
+    /// Slim translucent bar chrome for the top row (Study Paper palette: paper-white translucent
+    /// in light mode, graphite translucent in dark mode) with a crisp hairline.
+    func editorBarChrome(radius: CGFloat) -> some View {
+        background {
+            ZStack {
+                RoundedRectangle(cornerRadius: radius, style: .continuous).fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Theme.Colors.surface.opacity(0.6))
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(Theme.Colors.rule, lineWidth: Theme.Line.rule)
+        )
+        .elevation(.low)
+    }
+}
