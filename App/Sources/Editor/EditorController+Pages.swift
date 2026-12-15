@@ -148,7 +148,7 @@ extension EditorController: AIPageProvider {
 
     func pageText(_ pageID: UUID) -> String? {
         guard let page = self.page(for: pageID) else { return nil }
-        guard let text = (page as? SpacedPDFPage)?.basePage?.string ?? page.string else { return nil }
+        guard let text = page.string else { return nil }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty ? nil : t
     }

@@ -98,31 +98,33 @@ struct SpacedLayout {
 }
 
 /// PDF page with inserted solution space; one continuous, taller page.
-final class SpacedPDFPage: PDFPage {
-    var layout: SpacedLayout?
-    var cgPage: CGPDFPage?
-    /// Original page (keeps the CGPDFPage alive; source of the text layer).
-    var basePage: PDFPage?
+/// Builds spaced pages as REAL one-page PDFs (vector copy of the original page in bands plus
+/// blank paper), so PDFKit's text layer, search and accessibility work normally. A custom
+/// drawn PDFPage subclass crashed inside PDFKit's accessibility (tagged-PDF) code.
+enum SpacedPDFPage {
+    private final class Box { let layout: SpacedLayout; init(_ l: SpacedLayout) { layout = l } }
+    private static let registry = NSMapTable<PDFPage, Box>.weakToStrongObjects()
 
-    override func draw(with box: PDFDisplayBox, to context: CGContext) {
-        guard let layout, let cgPage else {
-            super.draw(with: box, to: context)
-            return
-        }
-        layout.draw(cgPage: cgPage, in: context)
-    }
+    /// Layout of a page created by `make`, nil for ordinary pages.
+    static func layout(for page: PDFPage) -> SpacedLayout? { registry.object(forKey: page)?.layout }
 
-    static func make(base page: PDFPage, crop: CGRect?, spaces: [InsertedSpace]) -> SpacedPDFPage? {
+    static func make(base page: PDFPage, crop: CGRect?, spaces: [InsertedSpace]) -> PDFPage? {
         guard page.rotation % 360 == 0, let cg = page.pageRef else { return nil }
         let layout = SpacedLayout(base: crop ?? page.bounds(for: .cropBox), spaces: spaces)
-        let p = SpacedPDFPage()
         let r = CGRect(origin: .zero, size: layout.size)
-        p.setBounds(r, for: .mediaBox)
-        p.setBounds(r, for: .cropBox)
-        p.layout = layout
-        p.cgPage = cg
-        p.basePage = page
-        return p
+        let renderer = UIGraphicsPDFRenderer(bounds: r)
+        let data = renderer.pdfData { ctx in
+            ctx.beginPage()
+            let c = ctx.cgContext
+            // UIKit PDF contexts are flipped (origin top-left); the layout draws in PDF space.
+            c.translateBy(x: 0, y: r.height)
+            c.scaleBy(x: 1, y: -1)
+            layout.draw(cgPage: cg, in: c)
+        }
+        guard let doc = PDFDocument(data: data), let made = doc.page(at: 0),
+              let out = made.copy() as? PDFPage else { return nil }
+        registry.setObject(Box(layout), forKey: out)
+        return out
     }
 }
 

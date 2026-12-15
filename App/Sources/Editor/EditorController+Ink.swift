@@ -121,8 +121,8 @@ extension EditorController {
     func spacedLayout(for pageID: UUID) -> SpacedLayout? {
         guard let i = indexByID[pageID], i < pages.count, i < meta.pages.count,
               case .pdfSpaced = meta.pages[i].kind,
-              let p = pages[i] as? SpacedPDFPage else { return nil }
-        return p.layout
+              let layout = SpacedPDFPage.layout(for: pages[i]) else { return nil }
+        return layout
     }
 
     func space(at overlayY: CGFloat, on pageID: UUID) -> InsertedSpace? {

@@ -158,6 +158,10 @@ final class EditorController: NSObject, ObservableObject {
         v.usePageViewController(false, withViewOptions: nil)
         v.autoScales = true
         v.displaysPageBreaks = true
+        // XCUITest crawls the whole accessibility tree on every query; PDFKit's per-page
+        // tagged-text elements make that very slow (and fragile) on CI simulators.
+        // Making the view itself a leaf element keeps its "pdfView" identifier for tests.
+        if TestMode.isUITest { v.isAccessibilityElement = true }
         v.pageShadowsEnabled = true
         v.pageBreakMargins = UIEdgeInsets(top: 5, left: 32, bottom: 5, right: 32)
         v.backgroundColor = UIColor(Theme.Colors.canvas)

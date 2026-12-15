@@ -22,6 +22,7 @@ final class LibraryTests: XCTestCase {
         XCTAssertTrue(app.buttons["importButton"].exists)
         attach(app, "10-library")
 
+        sleep(2) // let the first-page previews finish loading so the tile view is stable
         tile.press(forDuration: 1.2)
         let colorItem = app.buttons["Color & Icon"]
         XCTAssertTrue(colorItem.waitForExistence(timeout: 5))
