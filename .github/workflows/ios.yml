@@ -55,6 +55,9 @@ jobs:
           [ -z "$ID" ] && ID=$(xcrun simctl list devices available | grep -i ipad | tail -1 | grep -oE '[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}')
           echo "id=$ID" >> "$GITHUB_OUTPUT"
           xcrun simctl list devices available | grep "$ID"
+          # Pre-boot so the first UI test doesn't pay the cold-boot cost.
+          xcrun simctl boot "$ID" || true
+          xcrun simctl bootstatus "$ID" -b || true
 
       - name: Build and UI test
         if: ${{ github.event_name == 'push' || inputs.run_tests }}

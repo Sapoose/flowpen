@@ -24,7 +24,7 @@ final class AITests: XCTestCase {
 
     private func openSampleNotebook() {
         let tile = element("notebookTile-Calculus Sample")
-        XCTAssertTrue(tile.waitForExistence(timeout: 20), "sample notebook tile missing")
+        XCTAssertTrue(tile.waitForExistence(timeout: 90), "sample notebook tile missing")
         tile.tap()
         XCTAssertTrue(element("tool-aiLasso").waitForExistence(timeout: 15), "AI lasso tool missing")
     }
