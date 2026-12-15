@@ -252,7 +252,7 @@ final class EditorTests: XCTestCase {
         // The new space is active: resize it with its bottom handle (undoable).
         let handle = element("spaceResizeHandle")
         if handle.waitForExistence(timeout: 3) {
-            handle.press(forDuration: 0.1, thenDragTo: handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 4)))
+            handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.1, thenDragTo: handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 4)))
             sleep(1)
             shot("27b-space-resized")
             XCTAssertEqual(totalPages(), before)
