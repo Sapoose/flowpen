@@ -86,6 +86,11 @@ struct AIThread: Identifiable, Codable, Hashable {
     /// Freehand AI-lasso outline in page overlay coordinates, flattened as x0, y0, x1, y1, …
     /// Optional so threads.json files written before it existed still decode. nil for full-page questions.
     var outline: [Double]?
+    /// AI-suggested follow-up questions for the latest answer (optional; older files decode).
+    var followups: [String]?
+    /// Images attached to user turns (handwritten replies): message id (uuidString) → JPEG file
+    /// name in the notebook's ai/ folder. Optional; older files decode.
+    var attachments: [String: String]?
 
     var title: String {
         messages.first(where: { $0.role == .user })?.text ?? ""

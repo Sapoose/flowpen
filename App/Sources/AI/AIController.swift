@@ -74,6 +74,8 @@ final class AIAnswerStatus: ObservableObject {
     /// Model tier that is answering / answered the latest turn.
     @Published fileprivate(set) var model: String?
     @Published fileprivate(set) var downgraded = false
+    /// Bumped when an attachment thumbnail finished loading (re-renders the answer body only).
+    @Published fileprivate(set) var attachmentsVersion = 0
 }
 
 /// Central state of the AI layer for one open notebook. Created by the editor, which sets `provider`.
@@ -109,6 +111,10 @@ final class AIController: ObservableObject, AISelectionHandling {
     @Published private(set) var chipsGeneration = 0
     /// Short pulse when the user tries to use AI while offline (banner shakes).
     @Published private(set) var offlineNudge = 0
+    /// Text the student selected in the answer ("Ask about this"); shown as a chip above the field.
+    @Published private(set) var pendingQuote: String?
+    /// Bumped to ask the follow-up field to take focus.
+    @Published private(set) var focusFollowupTick = 0
 
     let speaker = AISpeaker()
     let stream = AIStreamState()
@@ -290,6 +296,104 @@ final class AIController: ObservableObject, AISelectionHandling {
         sendFollowup(f.prompt, display: f.label)
     }
 
+    // MARK: Quote & ask
+
+    func setQuote(_ text: String) {
+        let clean = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count >= 2 else { return }
+        pendingQuote = clean.count > 600 ? String(clean.prefix(600)) + "…" : clean
+        focusFollowupTick += 1
+    }
+
+    func clearQuote() { pendingQuote = nil }
+
+    /// Sends what the student typed, prefixed with the pending quote as a Markdown blockquote.
+    /// With a quote and no text, asks the default "Explain this part".
+    func sendTyped(_ text: String) {
+        let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let q = pendingQuote {
+            guard !isStreaming else { return }
+            let question = typed.isEmpty ? AIL.a("Explain this part") : typed
+            let quoted = q.split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n")
+            pendingQuote = nil
+            sendFollowup(quoted + "\n\n" + question)
+        } else {
+            sendFollowup(typed)
+        }
+    }
+
+    // MARK: Handwritten reply
+
+    /// Sends a drawn reply (JPEG, white background) plus optional typed text as a follow-up turn.
+    func sendDrawing(jpeg: Data, thumbnail: String?, text: String) {
+        guard var t = thread, !isStreaming else { return }
+        speaker.stop()
+        if case .failed = phase, t.messages.last?.role == .user { t.messages.removeLast() }
+        let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let msg = AIMessage(role: .user, text: typed.isEmpty ? AIL.t("Handwritten reply") : typed, mode: "followup")
+        let file = "\(t.id.uuidString)-hand-\(msg.id.uuidString).jpg"
+        var map = t.attachments ?? [:]
+        map[msg.id.uuidString] = file
+        t.attachments = map
+        attachmentData[msg.id] = jpeg
+        if let thumbnail { attachmentThumbs[msg.id] = thumbnail }
+        let prompt = AIL.answerLanguage == "tr" ? "İşte el yazısı cevabım/sorum." : "Here is my handwritten reply/question."
+        followupPrompts[msg.id] = typed.isEmpty ? prompt : prompt + "\n\n" + typed
+        if let folder = aiFolder { Self.writeData(jpeg, to: folder.appendingPathComponent(file), folder: folder) }
+        t.messages.append(msg)
+        thread = t
+        liveText = ""
+        phase = .thinking
+        pendingMode = "followup"
+        pendingTier = defaultTier
+        startStream()
+    }
+
+    /// Small data-URL thumbnail of a user turn's drawing; loads it in the background if needed.
+    func attachmentThumbnail(for message: AIMessage, in t: AIThread) -> String? {
+        if let s = attachmentThumbs[message.id] { return s }
+        guard let file = t.attachments?[message.id.uuidString], let folder = aiFolder,
+              !attachmentLoads.contains(message.id) else { return nil }
+        attachmentLoads.insert(message.id)
+        let url = folder.appendingPathComponent(file)
+        let id = message.id
+        Task { [weak self] in
+            let thumb = await Task.detached(priority: .utility) { () -> String? in
+                guard let data = try? Data(contentsOf: url) else { return nil }
+                return AIDrawingRenderer.thumbnailDataURL(jpeg: data)
+            }.value
+            guard let self, let thumb else { return }
+            self.attachmentThumbs[id] = thumb
+            self.status.attachmentsVersion += 1
+        }
+        return nil
+    }
+
+    nonisolated private static func writeData(_ data: Data, to url: URL, folder: URL) {
+        io.async {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    /// Loads full-size drawing JPEGs for every user turn that has one (off the main thread).
+    private func loadAttachments(for t: AIThread) async -> [UUID: Data] {
+        var out: [UUID: Data] = [:]
+        guard let map = t.attachments, !map.isEmpty else { return out }
+        for m in t.messages where m.role == .user {
+            guard let file = map[m.id.uuidString] else { continue }
+            if let d = attachmentData[m.id] { out[m.id] = d; continue }
+            guard let folder = aiFolder else { continue }
+            let url = folder.appendingPathComponent(file)
+            let data: Data? = await withCheckedContinuation { cont in
+                Self.io.async { cont.resume(returning: try? Data(contentsOf: url)) }
+            }
+            if let data { attachmentData[m.id] = data; out[m.id] = data }
+        }
+        return out
+    }
+
     /// Re-answers the last question with Opus.
     func strongerSolve() {
         guard var t = thread, !isStreaming else { return }
@@ -440,6 +544,10 @@ final class AIController: ObservableObject, AISelectionHandling {
     private var streamGeneration = 0
     private var firstTexts: [UUID: String] = [:]
     private var followupPrompts: [UUID: String] = [:]
+    /// Handwritten-reply JPEGs (full size, for the request) and their small data-URL thumbnails.
+    private var attachmentData: [UUID: Data] = [:]
+    private var attachmentThumbs: [UUID: String] = [:]
+    private var attachmentLoads: Set<UUID> = []
 
     private func startStream() {
         cancelStream()
@@ -492,7 +600,10 @@ final class AIController: ObservableObject, AISelectionHandling {
             if let p = followupPrompts[sendThread.messages[i].id] { sendThread.messages[i].text = p }
         }
         let firstText = firstTexts[t.id] ?? fallbackFirstText(for: t)
-        let messages = AIRequestBuilder.messages(for: sendThread, images: imgs, firstText: firstText)
+        let drawings = await loadAttachments(for: t)
+        guard !Task.isCancelled else { return }
+        let messages = AIRequestBuilder.messages(for: sendThread, images: imgs, firstText: firstText,
+                                                 attachments: drawings)
         let body = AIRequestBuilder.body(mode: pendingMode, tier: pendingTier, pageInfo: pageInfo(for: t),
                                          messages: messages)
         buffer = ""
@@ -565,6 +676,10 @@ final class AIController: ObservableObject, AISelectionHandling {
             if cancelled { phase = .idle; liveText = ""; return }
             fail(.server); return
         }
+        // Model-suggested follow-ups arrive as a trailing ```followups block: keep them apart.
+        let (clean, suggestions) = AIAnswerText.extractFollowups(text)
+        text = clean
+        t.followups = suggestions.isEmpty ? nil : suggestions
         t.messages.append(AIMessage(role: .assistant, text: text, mode: nil, model: model))
         thread = t
         liveText = ""

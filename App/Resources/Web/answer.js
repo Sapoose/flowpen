@@ -8,7 +8,10 @@
  *   scrollToBottom()
  *   setTheme({light:{...}, dark:{...}})  CSS custom properties from Theme.swift
  * Messages to Swift via webkit.messageHandlers.fp: {type:"height", value}, {type:"link", url},
- * {type:"ready"}.
+ * {type:"quote", text, rect}, {type:"ready"}.
+ * User turns may carry `image` (data-URL thumbnail of a handwritten reply) and start with
+ * "> quoted text" lines (rendered as a quote above the question). A trailing ```followups block
+ * (model-suggested questions) is never shown.
  */
 (function () {
   "use strict";
@@ -306,8 +309,40 @@
     mountGraphs(root);
   }
 
+  // ---------- Follow-up suggestions block: never shown ----------
+  function stripFollowups(md, streaming) {
+    var s = String(md || "");
+    var i = s.indexOf("```followups");
+    if (i >= 0) {
+      var end = s.indexOf("```", i + 12);
+      s = end >= 0 ? s.slice(0, i) + s.slice(end + 3) : s.slice(0, i);
+    }
+    // While streaming, hide a fence that is still being typed ("`", "``", "```fol…").
+    if (streaming) s = s.replace(/\n[ \t]*`{1,3}(f[a-z]*)?[ \t]*$/, "\n");
+    return s;
+  }
+
+  // ---------- User turns ----------
+  /** "> quote" lines become a quote block above the question; optional drawing thumbnail. */
+  function makeQuestion(text, image) {
+    var q = el("div", "question");
+    q.setAttribute("data-label", label("youAsked"));
+    var lines = String(text || "").split("\n"), quote = [], i = 0;
+    while (i < lines.length && /^>\s?/.test(lines[i])) { quote.push(lines[i].replace(/^>\s?/, "")); i++; }
+    var rest = lines.slice(i).join("\n").replace(/^\s+/, "");
+    if (quote.length) q.appendChild(el("div", "q-quote", quote.join("\n")));
+    if (image && /^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(image)) {
+      var img = el("img", "q-img");
+      img.src = image;
+      img.alt = "";
+      q.appendChild(img);
+    }
+    if (rest) q.appendChild(el("div", "q-text", rest));
+    return q;
+  }
+
   // ---------- Labels ----------
-  var labels = { newBelow: "New", graphPending: "Drawing graph…", graphInvalid: "This graph could not be drawn.",
+  var labels = { newBelow: "New", askAboutThis: "Ask about this", graphPending: "Drawing graph…", graphInvalid: "This graph could not be drawn.",
                  graph: "Graph", youAsked: "You asked", hint: "Hint", note: "Note", warning: "Watch out" };
   function label(k) { return labels[k] || k; }
 
@@ -427,17 +462,11 @@
     root.textContent = "";
     (turns || []).forEach(function (t, i) {
       if (t.role === "user") {
-        if (t.text) {
-          var q = document.createElement("div");
-          q.className = "question";
-          q.setAttribute("data-label", label("youAsked"));
-          q.textContent = t.text;
-          root.appendChild(q);
-        }
+        if (t.text || t.image) root.appendChild(makeQuestion(t.text, t.image));
       } else {
         var turn = document.createElement("div");
         turn.className = "turn";
-        splitBlocks(t.text || "").forEach(function (b) { turn.appendChild(renderBlock(b, false)); });
+        splitBlocks(stripFollowups(t.text, false)).forEach(function (b) { turn.appendChild(renderBlock(b, false)); });
         root.appendChild(turn);
       }
     });
@@ -445,10 +474,11 @@
   };
 
   // Live updates are coalesced to one DOM update per animation frame.
-  var lastLive = null, pendingLive = null, rafPending = false, liveQuestion = null;
+  var lastLive = null, pendingLive = null, rafPending = false, liveQuestion = null, lastLiveImage = "";
   window.render = function (md, opts) {
     opts = opts || {};
-    pendingLive = { md: md || "", streaming: !!opts.streaming, dim: !!opts.dim, question: opts.question || "" };
+    pendingLive = { md: md || "", streaming: !!opts.streaming, dim: !!opts.dim, question: opts.question || "",
+                    image: opts.questionImage || "" };
     if (rafPending) return;
     rafPending = true;
     (window.requestAnimationFrame || function (f) { return setTimeout(f, 16); })(flushLive);
@@ -463,20 +493,17 @@
   }
 
   function renderLiveNow(p) {
+    p.md = stripFollowups(p.md, p.streaming);
     var key = (p.streaming ? "1" : "0") + (p.dim ? "1" : "0") + p.question + "\u0000" + p.md;
     if (key === lastLive) return;
     lastLive = key;
     var live = document.getElementById("live");
-    if (liveQuestion !== p.question) {
-      liveQuestion = p.question;
+    lastLiveImage = p.image || "";
+    var qKey = p.question + "\u0000" + (p.image || "");
+    if (liveQuestion !== qKey) {
+      liveQuestion = qKey;
       live.textContent = "";
-      if (p.question) {
-        var q = document.createElement("div");
-        q.className = "question";
-        q.setAttribute("data-label", label("youAsked"));
-        q.textContent = p.question;
-        live.appendChild(q);
-      }
+      if (p.question || p.image) live.appendChild(makeQuestion(p.question, p.image));
       var turn = document.createElement("div");
       turn.className = "turn";
       live.appendChild(turn);
@@ -535,9 +562,54 @@
     if (l !== null) {
       // key = flags + question + NUL + md
       var nul = l.indexOf("\u0000");
-      renderLiveNow({ md: l.slice(nul + 1), streaming: l[0] === "1", dim: l[1] === "1", question: l.slice(2, nul) });
+      renderLiveNow({ md: l.slice(nul + 1), streaming: l[0] === "1", dim: l[1] === "1", question: l.slice(2, nul),
+                      image: lastLiveImage });
     }
   }
+
+  // ---------- Quote & ask: pill over a text selection ----------
+  var quotePill = null, quoteText = "", selTimer = null;
+  function hideQuotePill() { if (quotePill) quotePill.hidden = true; quoteText = ""; }
+  function updateQuotePill() {
+    var sel = window.getSelection && window.getSelection();
+    var text = sel && !sel.isCollapsed ? String(sel).replace(/\s+/g, " ").trim() : "";
+    var root = document.getElementById("root");
+    if (!text || text.length < 2 || !sel.rangeCount || !root.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      hideQuotePill(); return;
+    }
+    var r = sel.getRangeAt(0).getBoundingClientRect();
+    if (!r || (!r.width && !r.height)) { hideQuotePill(); return; }
+    quoteText = text;
+    if (!quotePill) {
+      quotePill = el("button", "quote-pill");
+      quotePill.type = "button";
+      quotePill.addEventListener("pointerdown", function (e) { e.preventDefault(); });
+      quotePill.addEventListener("click", function (e) {
+        e.preventDefault();
+        if (!quoteText) return;
+        var rr = window.getSelection().rangeCount ? window.getSelection().getRangeAt(0).getBoundingClientRect() : null;
+        post({ type: "quote", text: quoteText,
+               rect: rr ? { x: rr.left, y: rr.top, w: rr.width, h: rr.height } : null });
+        window.getSelection().removeAllRanges();
+        hideQuotePill();
+      });
+      document.body.appendChild(quotePill);
+    }
+    quotePill.textContent = label("askAboutThis");
+    quotePill.hidden = false;
+    // Below the selection (the iOS edit menu usually sits above it); flip above near the bottom.
+    var pw = quotePill.offsetWidth || 120, ph = quotePill.offsetHeight || 32;
+    var x = Math.min(Math.max(8, r.left + r.width / 2 - pw / 2), window.innerWidth - pw - 8);
+    var y = r.bottom + 10;
+    if (y + ph > window.innerHeight - 8) y = Math.max(8, r.top - ph - 10);
+    quotePill.style.left = x + "px";
+    quotePill.style.top = y + "px";
+  }
+  document.addEventListener("selectionchange", function () {
+    clearTimeout(selTimer);
+    selTimer = setTimeout(updateQuotePill, 220);
+  });
+  window.addEventListener("scroll", function () { if (quotePill && !quotePill.hidden) updateQuotePill(); }, { passive: true });
 
   document.addEventListener("DOMContentLoaded", function () {
     newBtn().addEventListener("click", function () { window.scrollToBottom(); });
@@ -565,7 +637,9 @@
   window.__fpToHTML = toHTML;
   window.__fpRenderNow = function (md, opts) {
     opts = opts || {};
-    renderLiveNow({ md: md || "", streaming: !!opts.streaming, dim: !!opts.dim, question: opts.question || "" });
+    renderLiveNow({ md: md || "", streaming: !!opts.streaming, dim: !!opts.dim, question: opts.question || "",
+                    image: opts.questionImage || "" });
   };
+  window.__fpStripFollowups = stripFollowups;
   window.__fpSplitBlocks = function (md) { return splitBlocks(md); };
 })();

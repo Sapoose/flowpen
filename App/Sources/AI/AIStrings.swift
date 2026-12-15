@@ -140,6 +140,24 @@ enum AIModelName {
 /// Plain-text form of an answer for the clipboard: Markdown syntax removed, structure kept
 /// (numbered steps, bullets as "•", display math on its own line), LaTeX source left readable.
 enum AIAnswerText {
+    /// Removes the trailing ```followups block the model appends and returns its questions
+    /// (2-3 strings). Tolerates a missing closing fence or a malformed array.
+    static func extractFollowups(_ md: String) -> (text: String, followups: [String]) {
+        guard let start = md.range(of: "```followups") else { return (md, []) }
+        let after = md[start.upperBound...]
+        let bodyEnd = after.range(of: "```")
+        let body = bodyEnd.map { String(after[..<$0.lowerBound]) } ?? String(after)
+        var rest = String(md[..<start.lowerBound])
+        if let e = bodyEnd { rest += after[e.upperBound...] }
+        var items: [String] = []
+        if let data = body.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8),
+           let arr = try? JSONSerialization.jsonObject(with: data) as? [Any] {
+            items = arr.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        return (rest.trimmingCharacters(in: .whitespacesAndNewlines), Array(items.prefix(3)))
+    }
+
     static func plain(_ md: String) -> String {
         var s = md.replacingOccurrences(of: "\r\n", with: "\n")
         let rules: [(String, String)] = [

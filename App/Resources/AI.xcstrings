@@ -91,6 +91,26 @@
         }
       }
     },
+    "Ask about the quote… (or just send)": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alıntı hakkında sor… (ya da direkt gönder)"
+          }
+        }
+      }
+    },
+    "Ask about this": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bunu sor"
+          }
+        }
+      }
+    },
     "Ask about this…": {
       "localizations": {
         "tr": {
@@ -141,6 +161,16 @@
         }
       }
     },
+    "Cancel": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vazgeç"
+          }
+        }
+      }
+    },
     "Card": {
       "localizations": {
         "tr": {
@@ -167,6 +197,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "AI kalemiyle bir bölgeyi çevrele ya da üzerini karala, sonra bir işlem seç."
+          }
+        }
+      }
+    },
+    "Clear": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Temizle"
           }
         }
       }
@@ -281,6 +321,16 @@
         }
       }
     },
+    "Explain this part": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu kısmı açıkla"
+          }
+        }
+      }
+    },
     "Fast": {
       "localizations": {
         "tr": {
@@ -307,6 +357,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Grafik"
+          }
+        }
+      }
+    },
+    "Handwritten reply": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El yazısı cevap"
           }
         }
       }
@@ -411,16 +471,6 @@
         }
       }
     },
-    "Offline — drawing works; AI returns when you're back.": {
-      "localizations": {
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Çevrimdışı — çizim ve notlar çalışır, AI bağlanınca gelir."
-          }
-        }
-      }
-    },
     "OK": {
       "localizations": {
         "tr": {
@@ -431,12 +481,12 @@
         }
       }
     },
-    "p. %lld": {
+    "Offline — drawing works; AI returns when you're back.": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "s. %lld"
+            "value": "Çevrimdışı — çizim ve notlar çalışır, AI bağlanınca gelir."
           }
         }
       }
@@ -501,6 +551,16 @@
         }
       }
     },
+    "Remove quote": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alıntıyı kaldır"
+          }
+        }
+      }
+    },
     "Resets at midnight": {
       "localizations": {
         "tr": {
@@ -547,6 +607,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Gönder"
+          }
+        }
+      }
+    },
+    "Send drawing": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Çizimi gönder"
           }
         }
       }
@@ -751,6 +821,16 @@
         }
       }
     },
+    "Undo": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geri al"
+          }
+        }
+      }
+    },
     "Watch out": {
       "localizations": {
         "tr": {
@@ -767,6 +847,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Seçili bölge için ne yapayım?"
+          }
+        }
+      }
+    },
+    "Write or draw your reply": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cevabını yaz ya da çiz"
+          }
+        }
+      }
+    },
+    "Write/draw": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yaz/çiz"
           }
         }
       }
@@ -837,6 +937,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Hakların gece yarısı yenilenir."
+          }
+        }
+      }
+    },
+    "p. %lld": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "s. %lld"
           }
         }
       }

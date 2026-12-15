@@ -377,7 +377,10 @@ final class InkPageView: UIView {
     private let selectionLayer = CAShapeLayer()
     private var dragLayer: CALayer?
     private var pendingLayers: [Int: CALayer] = [:]
+    /// Page rect each pending overlay waits for (re-registered when the tiled layer is replaced).
+    private var pendingRects: [Int: CGRect] = [:]
     private var nextPendingID = 0
+    private var refreshTask: Task<Void, Never>?
     private let input = InkInputGestureRecognizer()
 
     /// Mode captured when the current gesture began (dispatch stays on it until the gesture ends).
@@ -459,11 +462,13 @@ final class InkPageView: UIView {
     /// the selection cleared, so no gesture can commit against a stale snapshot.
     func setDrawing(_ d: InkDrawing, invalidate rect: CGRect? = nil) {
         if gestureMode != nil { abandonGesture() }
+        let changed = d != drawing
         drawing = d
         clearSelection()
         faded = []
         heldErase = false
         syncTiles(invalidate: rect)
+        if changed { refreshAllLevels() }          // undo/redo, load/merge, page edits
     }
 
     private func syncTiles(invalidate rect: CGRect?) {
@@ -478,23 +483,74 @@ final class InkPageView: UIView {
 
     /// Drops the tile layer (offscreen / memory warning). `resumeTiles()` recreates it.
     func suspendTiles() {
+        refreshTask?.cancel()
+        refreshTask = nil
         commitHeldErase()
         tiles?.removeFromSuperlayer()
         tiles = nil
         for (_, l) in pendingLayers { l.removeFromSuperlayer() }
         pendingLayers.removeAll()
+        pendingRects.removeAll()
     }
 
     func resumeTiles() {
         guard tiles == nil else { return }
+        let t = makeTiledLayer()
+        layer.insertSublayer(t, at: 0)
+        tiles = t
+        syncTiles(invalidate: nil)
+    }
+
+    private func makeTiledLayer() -> InkTiledLayer {
         let t = InkTiledLayer()
         t.contentsScale = UIScreen.main.scale
         t.frame = bounds
         t.cache = pathCache
         t.onCovered = { [weak self] id in self?.removePending(id) }
-        layer.insertSublayer(t, at: 0)
-        tiles = t
-        syncTiles(invalidate: nil)
+        return t
+    }
+
+    /// CATiledLayer keeps tiles for every level of detail; `setNeedsDisplay(in:)` only gets the
+    /// level on screen redrawn, and while zooming the other levels' (stale) tiles are shown as
+    /// placeholders — erased or moved ink would flash. After such edits the tiled layer is
+    /// replaced by a fresh one (no cached levels); the old one stays on top until the fresh one
+    /// has drawn the visible area (its current-level tiles are already up to date), 1 s fallback.
+    private func refreshAllLevels() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        guard let old = tiles, superview != nil else { return }
+        let fresh = makeTiledLayer()
+        fresh.state = InkTiledLayer.State(drawing: drawing, faded: faded, hidden: selectionHidden, generation: generation)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.insertSublayer(fresh, below: old)
+        CATransaction.commit()
+        tiles = fresh
+        fresh.setNeedsDisplay()
+        // Overlays still waiting on the old layer now wait for the fresh one.
+        for (pid, r) in pendingRects { fresh.awaitCoverage(id: pid, rect: r) }
+        nextPendingID += 1
+        let id = nextPendingID
+        pendingLayers[id] = old                      // removed like a pending overlay
+        var visible = CGRect.null
+        if let window { visible = convert(window.bounds, from: window).intersection(bounds) }
+        if visible.isNull || visible.width <= 0 || visible.height <= 0 {
+            removePending(id)
+        } else {
+            fresh.awaitCoverage(id: id, rect: visible)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.removePending(id) }
+        }
+    }
+
+    /// Additions can't show erased ink, but other levels would miss the new stroke while zooming:
+    /// refresh all levels once writing pauses (coalesced, so fast writing doesn't swap per stroke).
+    private func scheduleLevelRefresh() {
+        refreshTask?.cancel()
+        refreshTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            self?.refreshAllLevels()
+        }
     }
 
     /// Keeps `l` (the just-committed ink) above the tiles until the tiles covering `rect` have
@@ -507,13 +563,16 @@ final class InkPageView: UIView {
         CATransaction.setDisableActions(true)
         if let tiles { layer.insertSublayer(l, above: tiles) } else { layer.insertSublayer(l, at: 0) }
         CATransaction.commit()
+        let r = rect.insetBy(dx: -1, dy: -1)
+        pendingRects[id] = r
         if let tiles {
-            tiles.awaitCoverage(id: id, rect: rect.insetBy(dx: -1, dy: -1))
+            tiles.awaitCoverage(id: id, rect: r)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.removePending(id) }
     }
 
     private func removePending(_ id: Int) {
+        pendingRects[id] = nil
         guard let l = pendingLayers.removeValue(forKey: id) else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -675,6 +734,7 @@ final class InkPageView: UIView {
         let rect = stroke.bounds.cgRect
         syncTiles(invalidate: rect)
         showPending(pending, covering: rect)
+        scheduleLevelRefresh()
         onCommit?(old, drawing)
         onGestureEnd?()
     }
@@ -725,6 +785,7 @@ final class InkPageView: UIView {
         if let o = gestureOriginal {
             drawing = o
             syncTiles(invalidate: nil)
+            refreshAllLevels()
         }
         gestureOriginal = nil
         lastPoint = nil
@@ -773,7 +834,7 @@ final class InkPageView: UIView {
         let dirty = fadedBounds
         faded = []
         heldErase = false
-        if !dirty.isNull { syncTiles(invalidate: dirty) }
+        if !dirty.isNull { syncTiles(invalidate: dirty); refreshAllLevels() }
     }
 
     private func removeFaded() {
@@ -785,6 +846,7 @@ final class InkPageView: UIView {
         drawing = InkDrawing(strokes: drawing.strokes.filter { !gone.contains($0.id) })
         faded = []
         syncTiles(invalidate: dirty)
+        refreshAllLevels()
         onCommit?(old, drawing)
     }
 
@@ -794,7 +856,10 @@ final class InkPageView: UIView {
     }
 
     private func finishEdit() {
-        if let o = gestureOriginal, o != drawing { onCommit?(o, drawing) }
+        if let o = gestureOriginal, o != drawing {
+            refreshAllLevels()
+            onCommit?(o, drawing)
+        }
         gestureOriginal = nil
         lastPoint = nil
         onGestureEnd?()
@@ -943,6 +1008,7 @@ final class InkPageView: UIView {
         updateSelectionRect()
         let dirty = oldRect.union(selectionRect)
         syncTiles(invalidate: dirty)
+        refreshAllLevels()
         if let drag {
             // The drag layer stays until the tiles show the moved strokes (no flicker); it is
             // already detached from `dragLayer`, so the tiles draw the strokes at their new place.

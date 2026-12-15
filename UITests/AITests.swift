@@ -77,6 +77,30 @@ final class AITests: XCTestCase {
         if !web.staticTexts.firstMatch.waitForExistence(timeout: 10) { sleep(3) }
         shot("31-answer-panel")
 
+        // 2b. Model-suggested follow-ups (soft check: Haiku usually, but not always, returns them).
+        if !element("aiSuggestion-0").waitForExistence(timeout: 2) {
+            let note = XCTAttachment(string: "No AI-suggested follow-ups after the answer (model omitted the block).")
+            note.name = "31a-no-suggestions"
+            note.lifetime = .keepAlways
+            add(note)
+        }
+
+        // 2c. Write/draw reply: open the paper, draw a stroke, cancel (no AI call).
+        let draw = element("aiDrawButton")
+        if draw.waitForExistence(timeout: 3) {
+            draw.tap()
+            let canvas = element("aiDrawCanvas")
+            XCTAssertTrue(canvas.waitForExistence(timeout: 3), "draw canvas missing")
+            let a = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.4))
+            let b = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.6))
+            a.press(forDuration: 0.05, thenDragTo: b, withVelocity: .slow, thenHoldForDuration: 0.05)
+            shot("31b-draw-reply")
+            element("aiDrawCancel").tap()
+            let gone = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                                                      object: canvas)], timeout: 3)
+            XCTAssertEqual(gone, .completed, "draw pad did not close")
+        }
+
         // 3. Switch to the floating card.
         element("aiModeToggle").tap()
         sleep(1)

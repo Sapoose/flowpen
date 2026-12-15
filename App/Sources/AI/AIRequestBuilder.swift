@@ -170,7 +170,9 @@ enum AIRequestBuilder {
 
     /// Builds Anthropic-format messages for a thread. Images go only in the first user turn.
     /// `firstText` is the text block for turn 1 (rebuilt on every request).
-    static func messages(for thread: AIThread, images: AIImages, firstText: String) -> [[String: Any]] {
+    /// `attachments`: handwritten-reply JPEGs per user message id (sent as an image + text turn).
+    static func messages(for thread: AIThread, images: AIImages, firstText: String,
+                         attachments: [UUID: Data] = [:]) -> [[String: Any]] {
         var out: [[String: Any]] = []
         for (i, msg) in thread.messages.enumerated() {
             if i == 0 && msg.role == .user {
@@ -178,6 +180,9 @@ enum AIRequestBuilder {
                 if let page = images.page { content.append(imageBlock(page)) }
                 content.append(["type": "text", "text": firstText])
                 out.append(["role": "user", "content": content])
+            } else if msg.role == .user, let drawing = attachments[msg.id] {
+                let text = msg.text.isEmpty ? "…" : msg.text
+                out.append(["role": "user", "content": [imageBlock(drawing), ["type": "text", "text": text]]])
             } else {
                 let text = msg.text.isEmpty ? "…" : msg.text
                 out.append(["role": msg.role.rawValue, "content": text])
@@ -191,7 +196,9 @@ enum AIRequestBuilder {
             "mode": mode,
             "lang": AIL.answerLanguage,
             "pageInfo": pageInfo,
-            "messages": messages
+            "messages": messages,
+            // The worker asks the model for a trailing ```followups block (hidden by the renderer).
+            "followups": true
         ]
         if let tier { b["tier"] = tier }
         return b

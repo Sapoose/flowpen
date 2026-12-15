@@ -219,3 +219,26 @@ struct AIEyebrow: View {
             .lineLimit(1)
     }
 }
+
+/// Model-suggested follow-up question: soft AI fill, AI hairline, one line.
+struct AISuggestionPill: View {
+    var text: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "sparkle")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(AIStyle.line)
+            Text(text)
+                .font(Theme.Font.chip)
+                .foregroundStyle(Theme.Colors.textPrimary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: Theme.Size.chipHeight)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous).fill(AIStyle.accentSoft))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+            .strokeBorder(AIStyle.line.opacity(0.35), lineWidth: AIStyle.hairline))
+        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
+    }
+}

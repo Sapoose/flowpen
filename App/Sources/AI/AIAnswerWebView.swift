@@ -5,6 +5,8 @@ import WebKit
 struct AIRenderTurn: Equatable {
     var role: String   // "user" | "assistant"
     var text: String
+    /// Data-URL thumbnail of a handwritten reply (user turns).
+    var image: String? = nil
 }
 
 /// The in-progress (or failed) answer.
@@ -13,6 +15,7 @@ struct AIRenderLive: Equatable {
     var streaming: Bool
     var dim: Bool
     var question: String?
+    var questionImage: String? = nil
 }
 
 // MARK: - Warm web view pool
@@ -114,6 +117,8 @@ struct AIAnswerWebView: UIViewRepresentable {
     var live: AIRenderLive
     var compact: Bool
     var contentHeight: Binding<CGFloat>?
+    /// Student tapped "Ask about this" on a text selection inside the answer.
+    var onQuote: ((String) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -121,12 +126,14 @@ struct AIAnswerWebView: UIViewRepresentable {
         let (web, host) = AIWebPool.take()
         context.coordinator.attach(web: web, host: host)
         context.coordinator.height = contentHeight
+        context.coordinator.onQuote = onQuote
         context.coordinator.update(history: history, live: live, compact: compact)
         return web
     }
 
     func updateUIView(_ web: WKWebView, context: Context) {
         context.coordinator.height = contentHeight
+        context.coordinator.onQuote = onQuote
         context.coordinator.update(history: history, live: live, compact: compact)
     }
 
@@ -141,6 +148,7 @@ struct AIAnswerWebView: UIViewRepresentable {
         weak var web: WKWebView?
         private var host: AIWebHost?
         var height: Binding<CGFloat>?
+        var onQuote: ((String) -> Void)?
         private var sentHistory: [AIRenderTurn]?
         private var sentLive: AIRenderLive?
         private var sentCompact: Bool?
@@ -185,13 +193,18 @@ struct AIAnswerWebView: UIViewRepresentable {
                 sentCompact = pendingCompact
             }
             if sentHistory != pendingHistory {
-                let arr = pendingHistory.map { ["role": $0.role, "text": $0.text] }
+                let arr: [[String: String]] = pendingHistory.map { t in
+                    var d = ["role": t.role, "text": t.text]
+                    if let img = t.image { d["image"] = img }
+                    return d
+                }
                 js += "setThread(\(Self.json(arr)));"
                 sentHistory = pendingHistory
             }
             if sentLive != pendingLive {
                 var opts: [String: Any] = ["streaming": pendingLive.streaming, "dim": pendingLive.dim]
                 if let q = pendingLive.question { opts["question"] = q }
+                if let img = pendingLive.questionImage { opts["questionImage"] = img }
                 js += "render(\(Self.json(pendingLive.markdown)), \(Self.json(opts)));"
                 sentLive = pendingLive
             }
@@ -207,6 +220,8 @@ struct AIAnswerWebView: UIViewRepresentable {
                 guard let height, let v = (body["value"] as? NSNumber)?.doubleValue else { return }
                 let h = CGFloat(v)
                 if abs(height.wrappedValue - h) > 8 { height.wrappedValue = h }
+            case "quote":
+                if let text = body["text"] as? String { onQuote?(text) }
             case "link":
                 if let s = body["url"] as? String, let url = URL(string: s),
                    ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
@@ -228,6 +243,7 @@ struct AIAnswerWebView: UIViewRepresentable {
         static var labels: [String: String] {
             // Labels inside the answer follow the answer language.
             ["newBelow": AIL.t("New"),
+             "askAboutThis": AIL.t("Ask about this"),
              "graphPending": AIL.a("Drawing graph…"),
              "graphInvalid": AIL.a("This graph could not be drawn."),
              "graph": AIL.a("Graph"),

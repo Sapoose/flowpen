@@ -64,9 +64,11 @@ final class LibraryTests: XCTestCase {
         let first = app.buttons["notebookTile-Calculus Sample"]
         let last = app.buttons["notebookTile-World History"]
         XCTAssertTrue(last.waitForExistence(timeout: 5))
-        XCTAssertLessThanOrEqual(first.frame.minY, last.frame.minY)
-        if first.frame.minY == last.frame.minY {
+        // Same row when the tops are within a few points (a subject label above a title shifts a tile).
+        if abs(first.frame.minY - last.frame.minY) < 40 {
             XCTAssertLessThan(first.frame.minX, last.frame.minX)
+        } else {
+            XCTAssertLessThan(first.frame.minY, last.frame.minY)
         }
         attach(app, "14-library-sorted")
 

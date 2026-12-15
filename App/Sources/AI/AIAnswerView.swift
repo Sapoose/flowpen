@@ -215,6 +215,8 @@ struct AIAnswerContent: View {
     @StateObject private var dictation = AIDictation()
     @State private var followupText = ""
     @State private var copied = false
+    /// "Write/draw" reply canvas showing over the answer area.
+    @State private var drawing = false
     @FocusState private var fieldFocused: Bool
 
     init(controller: AIController, presentation: AIAnswerPresentation, maxBodyHeight: CGFloat,
@@ -242,12 +244,29 @@ struct AIAnswerContent: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .transition(.opacity)
             }
-            AIAnswerBody(controller: controller, stream: controller.stream, status: controller.status,
-                         compact: presentation == .card, maxBodyHeight: maxBodyHeight)
-            statusRows
+            ZStack(alignment: .bottom) {
+                AIAnswerBody(controller: controller, stream: controller.stream, status: controller.status,
+                             compact: presentation == .card, maxBodyHeight: maxBodyHeight,
+                             minHeight: drawing && presentation == .card ? 340 : 0)
+                if drawing {
+                    AIDrawPad(onCancel: closeDrawPad, onSend: { jpeg, thumb in
+                        controller.sendDrawing(jpeg: jpeg, thumbnail: thumb, text: followupText)
+                        followupText = ""
+                        closeDrawPad()
+                    })
+                    .frame(maxWidth: .infinity)
+                    .frame(height: presentation == .card ? 340 : nil)
+                    .frame(maxHeight: presentation == .card ? nil : .infinity)
+                    .overlay(alignment: .top) { AIHairline() }
+                    .transition(.move(edge: .bottom))
+                }
+            }
+            .clipped()
+            if !drawing { statusRows }
             AIHairline()
             footer
         }
+        .onChange(of: controller.focusFollowupTick) { _ in fieldFocused = true }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("aiAnswerSurface")
     }
@@ -385,15 +404,39 @@ struct AIAnswerContent: View {
 
     // MARK: Footer
 
+    private func closeDrawPad() {
+        withAnimation(Theme.Motion.smooth) { drawing = false }
+    }
+
+    /// Model-suggested follow-ups for the latest answer (persisted on the thread).
+    private var suggestions: [String] { controller.thread?.followups ?? [] }
+
     private var footer: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if status.phase == .done {
+            if status.phase == .done && !drawing {
                 actionRow
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
+                        // Suggestions first (outlined AI pills), canned follow-ups after, quieter.
+                        ForEach(Array(suggestions.enumerated()), id: \.offset) { i, q in
+                            Button { controller.sendFollowup(q) } label: {
+                                AISuggestionPill(text: q)
+                            }
+                            .buttonStyle(AIChipButtonStyle())
+                            .accessibilityIdentifier("aiSuggestion-\(i)")
+                        }
                         ForEach(AIFollowup.allCases) { f in
                             Button { controller.sendFollowup(f) } label: {
-                                AIChipLabel(title: f.label, symbol: nil)
+                                if suggestions.isEmpty {
+                                    AIChipLabel(title: f.label, symbol: nil)
+                                } else {
+                                    Text(f.label)
+                                        .font(Theme.Font.footnote)
+                                        .foregroundStyle(Theme.Colors.textSecondary)
+                                        .padding(.horizontal, 6)
+                                        .frame(height: Theme.Size.chipHeight)
+                                        .contentShape(Rectangle())
+                                }
                             }
                             .buttonStyle(AIChipButtonStyle())
                             .accessibilityIdentifier("aiFollowup-\(f.rawValue)")
@@ -432,6 +475,7 @@ struct AIAnswerContent: View {
                 .buttonStyle(AIChipButtonStyle())
                 .accessibilityIdentifier("aiStopButton")
             }
+            if let q = controller.pendingQuote { quoteChip(q) }
             inputField
         }
         .padding(.horizontal, 16)
@@ -459,6 +503,11 @@ struct AIAnswerContent: View {
                 Button { copy(markdown: true) } label: {
                     Label(AIL.t("Copy as Markdown + LaTeX"), systemImage: "chevron.left.forwardslash.chevron.right")
                 }
+            }
+            circleButton(symbol: "pencil.and.scribble", label: AIL.t("Write/draw"),
+                         id: "aiDrawButton", active: drawing) {
+                fieldFocused = false
+                withAnimation(Theme.Motion.smooth) { drawing = true }
             }
             Spacer(minLength: 8)
             if status.model != "opus" {
@@ -505,12 +554,43 @@ struct AIAnswerContent: View {
     }
 
     private var canSend: Bool {
-        !followupText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !(status.phase == .thinking || status.phase == .streaming)
+        (!followupText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || controller.pendingQuote != nil)
+            && !(status.phase == .thinking || status.phase == .streaming)
+    }
+
+    /// The quoted part of the answer that the next question is about.
+    private func quoteChip(_ q: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Rectangle().fill(AIStyle.line).frame(width: 2)
+            Text(q)
+                .font(Theme.Font.footnote)
+                .foregroundStyle(Theme.Colors.textSecondary)
+                .lineLimit(2)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button { controller.clearQuote() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.Colors.textSecondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(AIL.t("Remove quote"))
+            .accessibilityIdentifier("aiQuoteRemove")
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.leading, 10)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.Colors.surfaceSunken))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("aiQuoteChip")
     }
 
     private var inputField: some View {
         HStack(spacing: 2) {
-            TextField(AIL.t("Ask a follow-up…"), text: $followupText)
+            TextField(controller.pendingQuote != nil ? AIL.t("Ask about the quote… (or just send)") : AIL.t("Ask a follow-up…"),
+                      text: $followupText)
                 .font(Theme.Font.callout)
                 .textFieldStyle(.plain)
                 .focused($fieldFocused)
@@ -533,7 +613,7 @@ struct AIAnswerContent: View {
     private func send() {
         guard canSend else { return }
         dictation.stop()
-        controller.sendFollowup(followupText)
+        controller.sendTyped(followupText)
         followupText = ""
     }
 }
@@ -548,6 +628,7 @@ struct AIAnswerBody: View {
     @ObservedObject var status: AIAnswerStatus
     let compact: Bool
     let maxBodyHeight: CGFloat
+    var minHeight: CGFloat = 0
     @State private var webHeight: CGFloat = 40
 
     private var pending: Bool { status.phase != .done && status.phase != .idle }
@@ -560,7 +641,8 @@ struct AIAnswerBody: View {
             if m.role == .user {
                 // The first quick-action turn is already the header title.
                 let hide = i == 0 && AIQuickAction.from(m.mode).map { $0 != .custom } == true
-                return AIRenderTurn(role: "user", text: hide ? "" : m.text)
+                return AIRenderTurn(role: "user", text: hide ? "" : m.text,
+                                    image: controller.attachmentThumbnail(for: m, in: t))
             }
             return AIRenderTurn(role: "assistant", text: m.text)
         }
@@ -571,23 +653,27 @@ struct AIAnswerBody: View {
             return AIRenderLive(markdown: "", streaming: false, dim: false, question: nil)
         }
         var question: String?
+        var image: String?
         if let last = t.messages.last, last.role == .user {
             let isFirst = t.messages.count == 1
             let isQuick = AIQuickAction.from(last.mode).map { $0 != .custom } == true
             if !(isFirst && isQuick) { question = last.text }
+            image = controller.attachmentThumbnail(for: last, in: t)
         }
         var failed = false
         if case .failed = status.phase { failed = true }
         return AIRenderLive(markdown: stream.liveText, streaming: status.phase == .streaming,
-                            dim: failed, question: question)
+                            dim: failed, question: question, questionImage: image)
     }
 
     var body: some View {
+        let _ = status.attachmentsVersion // re-render when a drawing thumbnail arrives
         let web = AIAnswerWebView(history: renderHistory, live: renderLive, compact: compact,
-                                  contentHeight: compact ? $webHeight : nil)
+                                  contentHeight: compact ? $webHeight : nil,
+                                  onQuote: { [weak controller] text in controller?.setQuote(text) })
         if compact {
             // Card: sized to content (height reports are throttled in JS), scrolls beyond the cap.
-            web.frame(height: min(max(webHeight, 24), max(120, maxBodyHeight)))
+            web.frame(height: max(minHeight, min(max(webHeight, 24), max(120, maxBodyHeight))))
         } else {
             // Panel / sheet: fixed frame, the web view scrolls itself — no height round-trip.
             web.frame(maxWidth: .infinity, maxHeight: .infinity)
