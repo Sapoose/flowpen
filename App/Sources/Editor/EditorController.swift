@@ -235,9 +235,10 @@ final class EditorController: NSObject, ObservableObject {
     }
 
     func bind(ai controller: AIController) {
+        // Always (re)attach the provider: it may have been cleared while the editor was covered.
+        controller.provider = self
         guard ai !== controller else { return }
         ai = controller
-        controller.provider = self
         cancellables.removeAll()
         controller.objectWillChange
             .receive(on: DispatchQueue.main)

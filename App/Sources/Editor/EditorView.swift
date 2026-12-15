@@ -88,7 +88,9 @@ struct EditorView: View {
         .background(Theme.Colors.canvas.ignoresSafeArea())
         .onChange(of: settings.toolbarDockRaw) { editor.applyTopInset() }
         .onChange(of: settings.useClassicInk) { editor.inkModeDidChange() }
-        .onDisappear { editor.saveAll(); ai.teardown() }
+        // Not teardown here: a full-screen presentation on top (Settings) also fires onDisappear,
+        // and tearing the AI layer down then left the lasso dead until the notebook was reopened.
+        .onDisappear { editor.saveAll() }
         .alert(Text("Remove this space?", tableName: "Editor"),
                isPresented: Binding(get: { editor.pendingSpaceRemoval != nil },
                                     set: { if !$0 { editor.pendingSpaceRemoval = nil } })) {
@@ -286,6 +288,7 @@ struct EditorView: View {
 
     private func close() {
         editor.saveAllAndFlush()
+        ai.teardown()
         dismiss()
     }
 }

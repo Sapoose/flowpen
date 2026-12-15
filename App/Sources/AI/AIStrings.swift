@@ -6,6 +6,20 @@ enum AIL {
         String(localized: key, table: "AI")
     }
 
+    /// Plain (non-interpolated) AI strings in the AI *answer* language, so quick actions and
+    /// follow-ups read in Turkish when the user picks Turkish answers even on an English iPad.
+    static func a(_ key: String) -> String {
+        let code = answerLanguage
+        for name in [code, code == "en" ? "Base" : code] {
+            if let path = Bundle.main.path(forResource: name, ofType: "lproj"),
+               let b = Bundle(path: path) {
+                let v = b.localizedString(forKey: key, value: nil, table: "AI")
+                if v != key || code == "en" { return v }
+            }
+        }
+        return code == "en" ? key : String(localized: String.LocalizationValue(key), table: "AI")
+    }
+
     /// "tr" or "en": the user's "Answer language" choice, or (auto) the app's current UI language,
     /// which follows the per-app language setting. Used for the API `lang`, TTS and dictation.
     static var answerLanguage: String {
@@ -56,15 +70,15 @@ enum AIQuickAction: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .solve: return AIL.t("Step-by-step")
-        case .hint: return AIL.t("Hint")
-        case .check: return AIL.t("Check my work")
-        case .simple: return AIL.t("Explain simply")
-        case .method: return AIL.t("Another method")
-        case .similar: return AIL.t("Similar question")
-        case .translate: return AIL.t("Translate / meaning")
-        case .summarize: return AIL.t("Summarize")
-        case .custom: return AIL.t("Ask…")
+        case .solve: return AIL.a("Step-by-step")
+        case .hint: return AIL.a("Hint")
+        case .check: return AIL.a("Check my work")
+        case .simple: return AIL.a("Explain simply")
+        case .method: return AIL.a("Another method")
+        case .similar: return AIL.a("Similar question")
+        case .translate: return AIL.a("Translate / meaning")
+        case .summarize: return AIL.a("Summarize")
+        case .custom: return AIL.a("Ask…")
         }
     }
 
@@ -93,10 +107,10 @@ enum AIFollowup: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .more: return AIL.t("Explain more")
-        case .simpler: return AIL.t("Simpler")
-        case .next: return AIL.t("Next step")
-        case .method: return AIL.t("Another method")
+        case .more: return AIL.a("Explain more")
+        case .simpler: return AIL.a("Simpler")
+        case .next: return AIL.a("Next step")
+        case .method: return AIL.a("Another method")
         }
     }
 

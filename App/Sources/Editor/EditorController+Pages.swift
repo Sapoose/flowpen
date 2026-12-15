@@ -316,7 +316,7 @@ extension EditorController {
         }
         if top is SettingsHostingController { return }
         let host = SettingsHostingController(rootView: SettingsView())
-        host.modalPresentationStyle = .fullScreen
+        host.modalPresentationStyle = .overFullScreen   // keeps the editor (and its AI layer) in the hierarchy
         top.present(host, animated: true)
     }
 }

@@ -181,7 +181,7 @@ struct AIOverlay: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text("AI").aiStamp()
-                Text(AIL.t("What should I do with this selection?"))
+                Text(AIL.a("What should I do with this selection?"))
                     .font(Theme.Font.footnote)
                     .foregroundStyle(Theme.Colors.textSecondary)
                     .lineLimit(1)
