@@ -272,7 +272,7 @@ struct DockTargets: View {
 
     static func anchors(in size: CGSize) -> [(AppSettings.ToolbarDock, CGPoint)] {
         [
-            (.top, CGPoint(x: size.width / 2, y: Theme.Size.topBarHeight + 12 + 28)),
+            (.top, CGPoint(x: size.width / 2, y: EditorChrome.top + EditorChrome.bubbleHeight + EditorChrome.rowGap + 28)),
             (.left, CGPoint(x: 12 + 28, y: size.height / 2)),
             (.right, CGPoint(x: size.width - 12 - 28, y: size.height / 2))
         ]
@@ -283,7 +283,7 @@ struct DockTargets: View {
         let verticalLength = min(560, size.height - 200)
         ZStack {
             target.frame(width: horizontalLength, height: 56)
-                .position(x: size.width / 2, y: Theme.Size.topBarHeight + 12 + 28)
+                .position(x: size.width / 2, y: EditorChrome.top + EditorChrome.bubbleHeight + EditorChrome.rowGap + 28)
             target.frame(width: 56, height: verticalLength)
                 .position(x: 12 + 28, y: size.height / 2)
             target.frame(width: 56, height: verticalLength)

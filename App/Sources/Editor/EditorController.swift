@@ -140,6 +140,9 @@ final class EditorController: NSObject, ObservableObject {
     var usesClassicInk: Bool { AppSettings.shared.useClassicInk }
     /// Extra top content inset so the first page starts below the top bar / top-docked toolbar.
     var useTopInset = true
+    /// Height of the floating top chrome (bubbles, plus a top-docked toolbar row when it can't sit
+    /// between them), measured by EditorView.
+    var topChromeInset: CGFloat = 124
 
     init(notebook: Notebook) {
         let store = LibraryStore.shared
@@ -327,7 +330,7 @@ final class EditorController: NSObject, ObservableObject {
 
     func applyTopInset() {
         guard useTopInset, let sv = scrollView else { return }
-        let top = Theme.Size.topBarHeight + (AppSettings.shared.toolbarDock == .top ? 72 : 8)
+        let top = topChromeInset + 8                  // page 1 starts just below the floating chrome
         if abs(sv.contentInset.top - top) > 0.5 {
             sv.contentInset.top = top
         }

@@ -11,6 +11,9 @@ struct EditorView: View {
     @ObservedObject private var settings = AppSettings.shared
     @Environment(\.dismiss) private var dismiss
 
+    @State private var leadingBubbleWidth: CGFloat = 240
+    @State private var trailingBubbleWidth: CGFloat = 190
+    @State private var toolbarWidth: CGFloat = 460
     @State private var toolbarDrag: CGSize = .zero
     @State private var isDraggingToolbar = false
     @State private var isRenaming = false
@@ -31,10 +34,7 @@ struct EditorView: View {
                     DockTargets(size: geo.size)
                 }
 
-                VStack(spacing: 0) {
-                    topBar
-                    Spacer(minLength: 0)
-                }
+                topBubbles(size: geo.size)
 
                 sidePanel
 
@@ -87,6 +87,11 @@ struct EditorView: View {
         }
         .background(Theme.Colors.canvas.ignoresSafeArea())
         .onChange(of: settings.toolbarDockRaw) { editor.applyTopInset() }
+        .onPreferenceChange(BubbleWidthKey.self) { widths in
+            if let w = widths["leading"], abs(w - leadingBubbleWidth) > 0.5 { leadingBubbleWidth = w }
+            if let w = widths["trailing"], abs(w - trailingBubbleWidth) > 0.5 { trailingBubbleWidth = w }
+            if let w = widths["toolbar"], abs(w - toolbarWidth) > 0.5, !isDraggingToolbar { toolbarWidth = w }
+        }
         .onChange(of: settings.useClassicInk) { editor.inkModeDidChange() }
         // Not teardown here: a full-screen presentation on top (Settings) also fires onDisappear,
         // and tearing the AI layer down then left the lasso dead until the notebook was reopened.
@@ -158,26 +163,70 @@ struct EditorView: View {
 
     // MARK: Toolbar placement
 
+    /// Docked-top toolbar fits in the row between the two top bubbles (landscape), otherwise it
+    /// sits just below them (portrait).
+    private func toolbarInline(_ size: CGSize) -> Bool {
+        let gap: CGFloat = 12
+        let free = size.width - EditorChrome.margin * 2 - leadingBubbleWidth - trailingBubbleWidth
+            - leadingPanelWidth - trailingPanelWidth - gap * 2
+        return toolbarWidth <= free
+    }
+
+    /// Height of the floating chrome at the top (from the safe-area top), used for the PDF's top
+    /// content inset and the dock target.
+    private func topChromeHeight(_ size: CGSize) -> CGFloat {
+        let base = EditorChrome.top + EditorChrome.bubbleHeight
+        guard settings.toolbarDock == .top, !toolbarInline(size) else { return base }
+        return base + EditorChrome.rowGap + EditorChrome.bubbleHeight
+    }
+
     @ViewBuilder
     private func toolbar(size: CGSize) -> some View {
         let dock = settings.toolbarDock
+        let inline = toolbarInline(size)
+        // Inline: centred in the free space between the bubbles.
+        let leftEdge = EditorChrome.margin + leadingBubbleWidth
+        let rightEdge = size.width - EditorChrome.margin - trailingBubbleWidth
+        let inlineOffset = (leftEdge + rightEdge) / 2 - size.width / 2
         EditorToolbar(tools: editor.tools, editor: editor, ai: ai, settings: settings,
                       rootSize: size, dragOffset: $toolbarDrag, isDragging: $isDraggingToolbar)
+            .background(GeometryReader { g in
+                Color.clear.preference(key: BubbleWidthKey.self,
+                                       value: ["toolbar": dock == .top ? g.size.width : max(g.size.width, g.size.height)])
+            })
+            .offset(x: dock == .top && inline ? inlineOffset : 0)
             .frame(maxWidth: .infinity, maxHeight: .infinity,
                    alignment: dock == .top ? .top : (dock == .left ? .leading : .trailing))
-            .padding(.top, dock == .top ? Theme.Size.topBarHeight + 12 : 0)
-            .padding(.leading, dock == .left ? 12 : (dock == .top ? leadingPanelWidth : 0))
-            .padding(.trailing, dock == .right ? 12 : (dock == .top ? trailingPanelWidth : 0))
+            .padding(.top, dock == .top
+                     ? (inline ? EditorChrome.top : EditorChrome.top + EditorChrome.bubbleHeight + EditorChrome.rowGap)
+                     : EditorChrome.top + EditorChrome.bubbleHeight)
+            .padding(.leading, dock == .left ? EditorChrome.margin : (dock == .top && !inline ? leadingPanelWidth : 0))
+            .padding(.trailing, dock == .right ? EditorChrome.margin : (dock == .top && !inline ? trailingPanelWidth : 0))
             .animation(Theme.Motion.smooth, value: dock)
+            .animation(Theme.Motion.smooth, value: inline)
+            .onAppear { editor.topChromeInset = topChromeHeight(size); editor.applyTopInset() }
+            .onChange(of: topChromeHeight(size)) { editor.topChromeInset = topChromeHeight(size); editor.applyTopInset() }
     }
 
-    // MARK: Top bar
+    // MARK: Top bubbles (floating chrome; pages scroll underneath)
 
-    private var topBar: some View {
-        HStack(spacing: 4) {
+    private func topBubbles(size: CGSize) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            leadingBubble(maxTitle: min(260, size.width * 0.28))
+            Spacer(minLength: 12)
+            trailingBubble
+        }
+        .padding(.horizontal, EditorChrome.margin)
+        .padding(.top, EditorChrome.top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    private func leadingBubble(maxTitle: CGFloat) -> some View {
+        HStack(spacing: 2) {
             Button(action: close) {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 19, weight: .semibold))
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(Theme.Colors.textPrimary)
                     .frame(width: Theme.Size.hitTarget, height: Theme.Size.hitTarget)
                     .contentShape(Rectangle())
@@ -187,9 +236,20 @@ struct EditorView: View {
             .accessibilityLabel(Text("Back", tableName: "Editor"))
 
             titleView
+                .frame(maxWidth: maxTitle, alignment: .leading)
+                .padding(.trailing, 12)
+        }
+        .padding(4)
+        .frame(height: EditorChrome.bubbleHeight)
+        .editorChrome(radius: Theme.Radius.toolbar)
+        .fixedSize(horizontal: true, vertical: false)
+        .background(GeometryReader { g in
+            Color.clear.preference(key: BubbleWidthKey.self, value: ["leading": g.size.width])
+        })
+    }
 
-            Spacer(minLength: 12)
-
+    private var trailingBubble: some View {
+        HStack(spacing: 2) {
             BarIconButton(symbol: "magnifyingglass", id: "searchButton",
                           label: Text("Search", tableName: "Editor")) {
                 toggle(.search)
@@ -236,18 +296,13 @@ struct EditorView: View {
             .accessibilityIdentifier("moreMenu")
             .accessibilityLabel(Text("More", tableName: "Editor"))
         }
-        .padding(.horizontal, 12)
-        .frame(height: Theme.Size.topBarHeight)
-        .background {
-            if editor.isScrolled {
-                Theme.Colors.surface
-                    .ignoresSafeArea(edges: .top)
-                    .ruleBelow()
-                    .transition(.opacity)
-            }
-        }
-        .animation(Theme.Motion.fade, value: editor.isScrolled)
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .padding(4)
+        .frame(height: EditorChrome.bubbleHeight)
+        .editorChrome(radius: Theme.Radius.toolbar)
+        .fixedSize()
+        .background(GeometryReader { g in
+            Color.clear.preference(key: BubbleWidthKey.self, value: ["trailing": g.size.width])
+        })
     }
 
     @ViewBuilder
@@ -333,4 +388,23 @@ private struct BarIconStyle: ButtonStyle {
 @MainActor
 func endEditing() {
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
+/// Geometry of the floating top chrome (points below the safe-area top).
+enum EditorChrome {
+    static let margin: CGFloat = 12
+    static let top: CGFloat = 10
+    /// 44 pt targets + 4 pt padding each side, same as the tool toolbar.
+    static let bubbleHeight: CGFloat = 52
+    static let rowGap: CGFloat = 10
+    /// Where side panels start (below the bubbles).
+    static var panelTop: CGFloat { top + bubbleHeight + 8 }
+}
+
+/// Measured widths of the top bubbles and the toolbar (keys "leading", "trailing", "toolbar").
+struct BubbleWidthKey: PreferenceKey {
+    static var defaultValue: [String: CGFloat] = [:]
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue()) { $1 }
+    }
 }

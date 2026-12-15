@@ -574,7 +574,7 @@ extension View {
                 Rectangle().fill(Theme.Colors.rule).frame(width: Theme.Line.rule)
             }
             .elevation(.mid)
-            .padding(.top, Theme.Size.topBarHeight)
+            .padding(.top, EditorChrome.panelTop)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: trailing ? .trailing : .leading)
             .ignoresSafeArea(.keyboard)
             .ignoresSafeArea(edges: .bottom)
