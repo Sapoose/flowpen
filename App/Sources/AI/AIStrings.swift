@@ -136,3 +136,33 @@ enum AIModelName {
         }
     }
 }
+
+/// Plain-text form of an answer for the clipboard: Markdown syntax removed, structure kept
+/// (numbered steps, bullets as "•", display math on its own line), LaTeX source left readable.
+enum AIAnswerText {
+    static func plain(_ md: String) -> String {
+        var s = md.replacingOccurrences(of: "\r\n", with: "\n")
+        let rules: [(String, String)] = [
+            ("```graph[\\s\\S]*?```\\n?", ""),                 // graph JSON is not text
+            ("(?m)^[ \\t]*```[^\\n]*\\n", ""),                   // code fences (keep code)
+            ("(?m)^[ \\t]*```[ \\t]*$", ""),
+            ("\\$\\$\\s*([\\s\\S]+?)\\s*\\$\\$", "\n    $1\n"),   // display math: own indented line
+            ("\\\\\\[\\s*([\\s\\S]+?)\\s*\\\\\\]", "\n    $1\n"),
+            ("\\\\\\((.+?)\\\\\\)", "$1"),
+            ("(?<![\\\\$])\\$([^$\\n]+?)\\$", "$1"),           // inline math
+            ("(?m)^#{1,6}\\s*", ""),                            // headings
+            ("\\*\\*(.+?)\\*\\*", "$1"), ("__(.+?)__", "$1"),
+            ("(?<![\\w*])\\*(?!\\s)(.+?)(?<!\\s)\\*(?![\\w*])", "$1"),
+            ("`([^`]+)`", "$1"),
+            ("(?m)^([ \\t]*)[-*+]\\s+", "$1• "),                  // bullets
+            ("(?m)^>\\s?(\\[![A-Za-z]+\\]\\s*)?", ""),           // quotes / alerts
+            ("\\[([^\\]]+)\\]\\((https?://[^)]+)\\)", "$1 ($2)"),
+            ("(?m)^\\|?[ \\t:|-]+\\|[ \\t:|-]*$\\n?", ""),       // table separator rows
+            ("\\n{3,}", "\n\n")
+        ]
+        for (pattern, repl) in rules {
+            s = s.replacingOccurrences(of: pattern, with: repl, options: .regularExpression)
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

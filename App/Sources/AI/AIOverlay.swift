@@ -89,7 +89,7 @@ struct AIOverlay: View {
 
     /// Non-modal trailing side bar: the page stays readable and drawable beside it.
     private func historySideBar(in size: CGSize) -> some View {
-        let top = Theme.Size.topBarHeight
+        let top = EditorChrome.panelTop
         let w = min(Self.historyWidth, size.width - 32)
         let portrait = size.height > size.width
         return AIHistoryView(controller: controller, closeOnOpen: {
@@ -129,13 +129,13 @@ struct AIOverlay: View {
 
     /// Landscape: card beside the selection.
     private static let panelWidth: CGFloat = 360
-    private static let estimatedPanelHeight: CGFloat = 250
+    private static let estimatedPanelHeight: CGFloat = 320
 
     private func isPortrait(_ size: CGSize) -> Bool { size.height > size.width }
 
     private func chipOrigin(in size: CGSize, height: CGFloat) -> CGPoint {
         let w = Self.panelWidth
-        let topLimit = Theme.Size.topBarHeight + 64
+        let topLimit = EditorChrome.panelTop + 64
         let centered = CGPoint(x: (size.width - w) / 2, y: topLimit)
         guard let sel = controller.selection, let provider = controller.provider, !sel.isFullPage,
               let r = provider.rectOnScreen(pageID: sel.pageID, region: sel.region) else { return centered }
@@ -186,32 +186,31 @@ struct AIOverlay: View {
                     .foregroundStyle(Theme.Colors.textSecondary)
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                Text(modelName)
-                    .font(Theme.Font.eyebrow)
-                    .textCase(.uppercase)
-                    .tracking(0.8)
-                    .foregroundStyle(Theme.Colors.textTertiary)
+                AIEyebrow(text: modelName)
             }
             .padding(.horizontal, 14)
-            .frame(height: 40)
+            .frame(height: 42)
             AIHairline()
             VStack(alignment: .leading, spacing: 12) {
+                leadActions
                 AIFlowLayout(spacing: 8) {
-                    ForEach(Array(AIQuickAction.allCases.filter { $0 != .custom }.enumerated()), id: \.element) { i, action in
-                        AIStaggeredChip(index: i, generation: controller.chipsGeneration) {
+                    ForEach(Array(Self.moreActions.enumerated()), id: \.element) { i, action in
+                        stagger(i + Self.leadModes.count) {
                             Button {
                                 controller.run(action)
                             } label: {
-                                AIChipLabel(title: action.label, symbol: action.symbol, prominent: i == 0)
+                                AIChipLabel(title: action.label, symbol: action.symbol)
                             }
-                            .buttonStyle(AIChipButtonStyle(prominent: i == 0))
+                            .buttonStyle(AIChipButtonStyle())
                             .accessibilityIdentifier("aiChip-\(action.rawValue)")
                         }
                     }
                 }
                 askField
             }
-            .padding(14)
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 14)
         }
         // floatingChrome look, but the shadow sits on a static shape so the animating chips
         // don't force shadow re-rasterization.
@@ -220,6 +219,49 @@ struct AIOverlay: View {
             .fill(Theme.Colors.surfaceRaised)
             .elevation(.high))
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    /// Hierarchy: one primary action, two common secondary actions, then compact chips.
+    private static let leadModes: [AIQuickAction] = [.solve, .hint, .check]
+    private static let moreActions: [AIQuickAction] = AIQuickAction.allCases.filter {
+        $0 != .custom && !leadModes.contains($0)
+    }
+
+    private func stagger<C: View>(_ i: Int, @ViewBuilder _ content: @escaping () -> C) -> some View {
+        AIStaggeredChip(index: i, generation: controller.chipsGeneration, content: content)
+    }
+
+    private func leadButton(_ action: AIQuickAction, index: Int, stretch: Bool = false) -> some View {
+        let primary = index == 0
+        return stagger(index) {
+            Button {
+                controller.run(action)
+            } label: {
+                AITrayButtonLabel(title: action.label, symbol: action.symbol,
+                                  tier: primary ? .primary : .secondary, stretch: stretch)
+            }
+            .buttonStyle(AIChipButtonStyle(prominent: primary))
+            .accessibilityIdentifier("aiChip-\(action.rawValue)")
+        }
+    }
+
+    /// Primary + secondary on one row when it fits (portrait tray), else primary on its own row.
+    private var leadActions: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                leadButton(.solve, index: 0)
+                leadButton(.hint, index: 1)
+                leadButton(.check, index: 2)
+            }
+            .fixedSize()
+            VStack(alignment: .leading, spacing: 8) {
+                leadButton(.solve, index: 0, stretch: true)
+                HStack(spacing: 8) {
+                    leadButton(.hint, index: 1, stretch: true)
+                    leadButton(.check, index: 2, stretch: true)
+                }
+            }
+        }
     }
 
     private var askField: some View {

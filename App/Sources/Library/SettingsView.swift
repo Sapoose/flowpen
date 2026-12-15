@@ -1,12 +1,25 @@
 import SwiftUI
 
-/// Settings sheet. Presented from the library gear (and possibly from the editor).
+/// Full-screen Settings. Presented from the library gear and from the editor's More menu
+/// (UIKit host, see `EditorController.presentSettings`), so it keeps a plain `init()`.
 @MainActor
 struct SettingsView: View {
     @ObservedObject private var settings: AppSettings
+    @ObservedObject private var store = LibraryStore.shared
     @Environment(\.dismiss) private var dismiss
+
     @AppStorage("appLanguageChoice") private var language = "system"
-    @State private var showRestart = false
+    @AppStorage("appearance") private var appearance = "system"
+    @AppStorage("libraryCoverStyle") private var coverStyle = "pages"
+    @AppStorage(OnboardingView.doneKey) private var onboardingDone = false
+
+    @State private var languageChanged = false
+    @State private var toolsReset = false
+    @State private var storageBytes: Int64?
+
+    /// UserDefaults keys of the editor's remembered tool options (EditorToolState).
+    private static let toolKeys = ["editor.penColor", "editor.penWidth", "editor.hlColor",
+                                   "editor.hlWidth", "editor.eraserMode"]
 
     init() {
         _settings = ObservedObject(wrappedValue: AppSettings.shared)
@@ -14,99 +27,256 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                L("Settings").font(Theme.Font.title).foregroundStyle(Theme.Colors.textPrimary)
-                Spacer()
-                Button { dismiss() } label: {
-                    L("Done").font(Theme.Font.subhead).foregroundStyle(Theme.Colors.textPrimary)
-                        .padding(.horizontal, 6).frame(minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("settingsDone")
-            }
-            .padding(.horizontal, Theme.Space.xl)
-            .padding(.top, Theme.Space.l)
-            .ruleBelow()
-
+            topBar
             Form {
-                Section {
-                    Toggle(isOn: $settings.autoReturnToPen) {
-                        L("Return to pen after eraser")
-                    }
-                    .accessibilityIdentifier("autoReturnToggle")
-                    .listRowBackground(Theme.Colors.surface)
-                } header: {
-                    eyebrow("Pencil")
-                } footer: {
-                    L("After a double-tap switches to the eraser, go back to the previous tool when the Pencil lifts.")
-                }
-
-                Section {
-                    Picker(selection: $settings.toolbarDock) {
-                        L("Top").tag(AppSettings.ToolbarDock.top)
-                        L("Left").tag(AppSettings.ToolbarDock.left)
-                        L("Right").tag(AppSettings.ToolbarDock.right)
-                    } label: {
-                        L("Position")
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("toolbarDockPicker")
-                    .listRowBackground(Theme.Colors.surface)
-                } header: {
-                    eyebrow("Toolbar")
-                }
-
-                Section {
-                    Picker(selection: $language) {
-                        L("System").tag("system")
-                        Text("Türkçe").tag("tr")
-                        Text("English").tag("en")
-                    } label: {
-                        L("Language")
-                    }
-                    .accessibilityIdentifier("languagePicker")
-                    .listRowBackground(Theme.Colors.surface)
-                } header: {
-                    eyebrow("Language")
-                } footer: {
-                    L("You can also change this in iOS Settings › FlowPen › Language.")
-                }
-                .onChange(of: language) { _, new in
-                    if new == "system" {
-                        UserDefaults.standard.removeObject(forKey: "AppleLanguages")
-                    } else {
-                        UserDefaults.standard.set([new], forKey: "AppleLanguages")
-                    }
-                    showRestart = true
-                }
-
+                pencilSection
                 AISettingsSection()
-
-                Section {
-                    HStack {
-                        L("Version")
-                        Spacer()
-                        Text(versionString)
-                            .foregroundStyle(Theme.Colors.textSecondary)
-                            .monospacedDigit()
-                    }
-                    .accessibilityElement(children: .combine)
-                    .listRowBackground(Theme.Colors.surface)
-                } header: {
-                    eyebrow("About")
-                }
+                appearanceSection
+                languageSection
+                storageSection
+                aboutSection
             }
+            .formStyle(.grouped)
+            .labelStyle(SettingsLabelStyle())
             .scrollContentBackground(.hidden)
+            .listSectionSpacing(.compact)
+            .frame(maxWidth: 700)
+            .frame(maxWidth: .infinity)
             .background(Theme.Colors.bg)
         }
-        .background(Theme.Colors.bg)
-        .alert(Text("Restart FlowPen to apply", tableName: "Library"), isPresented: $showRestart) {
-            Button { showRestart = false } label: { L("OK") }
-        }
+        .background(Theme.Colors.bg.ignoresSafeArea())
+        .task { await loadStorage() }
         .accessibilityIdentifier("settingsSheet")
     }
 
-    private func eyebrow(_ key: LocalizedStringKey) -> some View {
+    // MARK: Top bar
+
+    private var topBar: some View {
+        HStack(alignment: .center) {
+            L("Settings")
+                .font(Theme.Font.title)
+                .foregroundStyle(Theme.Colors.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            Button { dismiss() } label: {
+                L("Done")
+                    .font(Theme.Font.subhead)
+                    .foregroundStyle(Theme.Colors.onAccent)
+                    .padding(.horizontal, 16)
+                    .frame(height: 34)
+                    .background(Theme.Colors.accent,
+                                in: RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .hoverEffect(.highlight)
+            .keyboardShortcut(.cancelAction)
+            .accessibilityIdentifier("settingsDone")
+        }
+        .padding(.horizontal, Theme.Space.screenMargin)
+        .frame(height: Theme.Size.topBarHeight + 8)
+        .background(Theme.Colors.bg)
+        .ruleBelow()
+    }
+
+    // MARK: Sections
+
+    private var pencilSection: some View {
+        Section {
+            Toggle(isOn: $settings.autoReturnToPen) {
+                Label {
+                    rowTitle("Return to pen after eraser",
+                             detail: "After a Pencil double-tap, go back when you lift.")
+                } icon: { Image(systemName: "arrow.uturn.backward") }
+            }
+            .accessibilityIdentifier("autoReturnToggle")
+            .listRowBackground(Theme.Colors.surface)
+
+            Picker(selection: $settings.toolbarDock) {
+                L("Top").tag(AppSettings.ToolbarDock.top)
+                L("Left").tag(AppSettings.ToolbarDock.left)
+                L("Right").tag(AppSettings.ToolbarDock.right)
+            } label: {
+                Label {
+                    rowTitle("Toolbar position", detail: "Where the editor's tools dock.")
+                } icon: { Image(systemName: "menubar.rectangle") }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("toolbarDockPicker")
+            .listRowBackground(Theme.Colors.surface)
+
+            Toggle(isOn: $settings.useClassicInk) {
+                Label {
+                    rowTitle("Classic ink engine",
+                             detail: "Use Apple's PencilKit canvas if drawing ever misbehaves.")
+                } icon: { Image(systemName: "scribble") }
+            }
+            .accessibilityIdentifier("classicInkToggle")
+            .listRowBackground(Theme.Colors.surface)
+
+            Button {
+                let d = UserDefaults.standard
+                Self.toolKeys.forEach { d.removeObject(forKey: $0) }
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                withAnimation(Theme.Motion.fade) { toolsReset = true }
+            } label: {
+                HStack {
+                    Label {
+                        rowTitle("Reset pens & highlighters",
+                                 detail: "Colours, widths and eraser mode go back to defaults.")
+                    } icon: { Image(systemName: "arrow.counterclockwise") }
+                    Spacer(minLength: 8)
+                    if toolsReset {
+                        HStack(spacing: 4) {
+                            Image(systemName: "checkmark")
+                            L("Restored")
+                        }
+                        .font(Theme.Font.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.Colors.success)
+                        .transition(.opacity)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(toolsReset)
+            .accessibilityIdentifier("resetToolsButton")
+            .listRowBackground(Theme.Colors.surface)
+        } header: {
+            sectionHeader("Pencil & Ink")
+        } footer: {
+            L("Tool changes apply to the next notebook you open.")
+        }
+    }
+
+    private var appearanceSection: some View {
+        Section {
+            Picker(selection: $appearance) {
+                L("System").tag("system")
+                L("Light").tag("light")
+                L("Dark").tag("dark")
+            } label: {
+                Label { rowTitle("Theme", detail: nil) } icon: { Image(systemName: "circle.lefthalf.filled") }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("appearancePicker")
+            .listRowBackground(Theme.Colors.surface)
+
+            Picker(selection: $coverStyle) {
+                L("First page").tag("pages")
+                L("Cloth cover").tag("covers")
+            } label: {
+                Label {
+                    rowTitle("Library previews", detail: "Show each notebook's first page or a plain cover.")
+                } icon: { Image(systemName: "square.grid.2x2") }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("coverStylePicker")
+            .listRowBackground(Theme.Colors.surface)
+        } header: {
+            sectionHeader("Appearance")
+        } footer: {
+            L("PDF pages always stay paper-white, even in dark mode.")
+        }
+    }
+
+    private var languageSection: some View {
+        Section {
+            Picker(selection: $language) {
+                L("System").tag("system")
+                Text(verbatim: "Türkçe").tag("tr")
+                Text(verbatim: "English").tag("en")
+            } label: {
+                Label { rowTitle("App language", detail: nil) } icon: { Image(systemName: "globe") }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("languagePicker")
+            .listRowBackground(Theme.Colors.surface)
+
+            if languageChanged {
+                Label {
+                    L("Restart FlowPen to apply")
+                        .font(Theme.Font.callout)
+                        .foregroundStyle(Theme.Colors.textPrimary)
+                } icon: { Image(systemName: "arrow.clockwise") }
+                .listRowBackground(Theme.Colors.surface)
+                .accessibilityIdentifier("languageRestartNotice")
+                .transition(.opacity)
+            }
+        } header: {
+            sectionHeader("Language")
+        } footer: {
+            L("AI answers follow the answer language in the AI section. You can also change this in iOS Settings › FlowPen › Language.")
+        }
+        .onChange(of: language) { _, new in
+            if new == "system" {
+                UserDefaults.standard.removeObject(forKey: "AppleLanguages")
+            } else {
+                UserDefaults.standard.set([new], forKey: "AppleLanguages")
+            }
+            withAnimation(Theme.Motion.fade) { languageChanged = true }
+        }
+    }
+
+    private var storageSection: some View {
+        Section {
+            HStack(spacing: 0) {
+                stat(value: "\(store.notebooks.count)", label: "Notebooks")
+                statDivider
+                stat(value: "\(store.notebooks.reduce(0) { $0 + $1.pageCount })", label: "Pages")
+                statDivider
+                stat(value: storageBytes.map(Self.formatBytes) ?? "—", label: "On this iPad")
+            }
+            .padding(.vertical, 6)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("storageStats")
+            .listRowBackground(Theme.Colors.surface)
+        } header: {
+            sectionHeader("Storage")
+        } footer: {
+            L("Notebooks live on this iPad. Export one as a PDF from its long-press menu in the library.")
+        }
+    }
+
+    private var aboutSection: some View {
+        Section {
+            HStack {
+                Label { rowTitle("Version", detail: nil) } icon: { Image(systemName: "info.circle") }
+                Spacer()
+                Text(versionString)
+                    .font(Theme.Font.number)
+                    .foregroundStyle(Theme.Colors.textSecondary)
+            }
+            .accessibilityElement(children: .combine)
+            .listRowBackground(Theme.Colors.surface)
+
+            Button {
+                onboardingDone = false
+                dismiss()
+            } label: {
+                HStack {
+                    Label {
+                        rowTitle("Show the welcome tour", detail: nil)
+                    } icon: { Image(systemName: "hand.wave") }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.Colors.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("showOnboardingButton")
+            .listRowBackground(Theme.Colors.surface)
+        } header: {
+            sectionHeader("About")
+        }
+    }
+
+    // MARK: Pieces
+
+    private func sectionHeader(_ key: LocalizedStringKey) -> some View {
         L(key)
             .font(Theme.Font.eyebrow)
             .textCase(.uppercase)
@@ -114,10 +284,89 @@ struct SettingsView: View {
             .foregroundStyle(Theme.Colors.textTertiary)
     }
 
+    private func rowTitle(_ key: LocalizedStringKey, detail: LocalizedStringKey?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            L(key)
+                .font(Theme.Font.callout)
+                .foregroundStyle(Theme.Colors.textPrimary)
+            if let detail {
+                L(detail)
+                    .font(Theme.Font.footnote)
+                    .foregroundStyle(Theme.Colors.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func stat(value: String, label: LocalizedStringKey) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(value)
+                .font(Theme.Font.brand(26, relativeTo: .title2))
+                .foregroundStyle(Theme.Colors.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .contentTransition(.numericText())
+            L(label)
+                .font(Theme.Font.eyebrow)
+                .textCase(.uppercase)
+                .tracking(0.8)
+                .foregroundStyle(Theme.Colors.textTertiary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var statDivider: some View {
+        Rectangle().fill(Theme.Colors.ruleSoft).frame(width: 1, height: 40)
+            .padding(.horizontal, Theme.Space.l)
+    }
+
     private var versionString: String {
         let info = Bundle.main.infoDictionary
         let v = info?["CFBundleShortVersionString"] as? String ?? "1.0"
         let b = info?["CFBundleVersion"] as? String ?? "1"
         return "\(v) (\(b))"
+    }
+
+    // MARK: Storage
+
+    private func loadStorage() async {
+        let root = store.root
+        let bytes = await Task.detached(priority: .utility) { Self.folderSize(root) }.value
+        withAnimation(Theme.Motion.fade) { storageBytes = bytes }
+    }
+
+    nonisolated private static func folderSize(_ url: URL) -> Int64 {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey]
+        guard let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys) else { return 0 }
+        var total: Int64 = 0
+        for case let file as URL in walker {
+            guard let v = try? file.resourceValues(forKeys: Set(keys)), v.isRegularFile == true else { continue }
+            total += Int64(v.totalFileAllocatedSize ?? v.fileAllocatedSize ?? 0)
+        }
+        return total
+    }
+
+    nonisolated private static func formatBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}
+
+/// Settings rows: a small ink glyph in a quiet paper tile, then the title (and optional detail line).
+private struct SettingsLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .center, spacing: 14) {
+            configuration.icon
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(Theme.Colors.textPrimary)
+                .frame(width: 30, height: 30)
+                .background(Theme.Colors.surfaceSunken,
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(Theme.Colors.ruleSoft, lineWidth: 1))
+            configuration.title
+                .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
+        }
+        .padding(.vertical, 2)
     }
 }

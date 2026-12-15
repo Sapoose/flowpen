@@ -152,14 +152,19 @@ enum CoverCache {
 // MARK: - First-page tile
 
 /// First page on paper, 1 pt rule border, cloth-colour spine band, symbol badge, mono page-count label.
+/// Multi-page notebooks show two thin page edges behind the first page so the tile reads as a stack.
 struct PageCover: View {
     let notebook: Notebook
     var showsBadge = true
 
     @State private var page: UIImage?
     @State private var isBlank = false
+    @Environment(\.colorScheme) private var scheme
 
+    /// The page is always paper (never inverted); these stay light in dark mode on purpose.
     private let paper = Color(hex: 0xFFFEFA)
+    private let paperInk = Color(hex: 0x1B1915)
+    private let paperRule = Color(hex: 0xD6CDBA)
 
     var body: some View {
         let shape = UnevenRoundedRectangle(topLeadingRadius: 3, bottomLeadingRadius: 3,
@@ -185,7 +190,7 @@ struct PageCover: View {
                     }
                     Text(notebook.title)
                         .font(Theme.Font.brand(geo.size.width * 0.095))
-                        .foregroundStyle(Color(hex: 0x1B1915))
+                        .foregroundStyle(paperInk)
                         .lineLimit(3)
                         .multilineTextAlignment(.leading)
                         .padding(.leading, spine + 10)
@@ -193,11 +198,13 @@ struct PageCover: View {
                         .padding(.top, 14)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 } else if let page {
+                    // Multiply onto paper so the PDF's pure white takes the warm paper tone.
                     Image(uiImage: page)
                         .resizable()
                         .scaledToFill()
                         .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
                         .clipped()
+                        .blendMode(.multiply)
                         .transition(.opacity)
                 }
                 notebook.color.fill.frame(width: spine)
@@ -219,21 +226,38 @@ struct PageCover: View {
                         .font(Theme.Font.eyebrow)
                         .textCase(.uppercase)
                         .tracking(0.8)
-                        .foregroundStyle(Theme.Colors.textPrimary)
+                        .foregroundStyle(paperInk.opacity(0.8))
                         .padding(.horizontal, 6)
                         .frame(height: 20)
                         .background(paper, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .strokeBorder(Color(hex: 0xD6CDBA), lineWidth: 1))
+                            .strokeBorder(paperRule, lineWidth: 1))
                         .padding(8)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                }
+
+                // Dark mode: dim the paper slightly instead of inverting it.
+                if scheme == .dark {
+                    Color.black.opacity(0.10).allowsHitTesting(false)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .clipShape(shape)
             .overlay(shape.strokeBorder(Theme.Colors.pageEdge, lineWidth: 1))
+            .background(alignment: .topLeading) {
+                if notebook.pageCount > 1 {
+                    ZStack(alignment: .topLeading) {
+                        pageEdge(shape).offset(x: 5, y: 5)
+                        pageEdge(shape).offset(x: 2.5, y: 2.5)
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                }
+            }
         }
         .aspectRatio(3.0 / 4.0, contentMode: .fit)
+        // Always reserve the stack offset so single- and multi-page tiles line up in the grid.
+        .padding(.trailing, 5)
+        .padding(.bottom, 5)
         .elevation(.low)
         .task(id: notebook.id) {
             let store = LibraryStore.shared
@@ -247,6 +271,14 @@ struct PageCover: View {
                                             pdfURL: store.pdfURL(for: notebook.id))
             withAnimation(Theme.Motion.fade) { page = img }
         }
+    }
+
+    private func pageEdge(_ shape: UnevenRoundedRectangle) -> some View {
+        shape.fill(paper)
+            .overlay(shape.strokeBorder(Theme.Colors.pageEdge, lineWidth: 1))
+            .overlay {
+                if scheme == .dark { shape.fill(Color.black.opacity(0.18)) }
+            }
     }
 }
 
@@ -266,13 +298,64 @@ struct TileCover: View {
     }
 }
 
+// MARK: - Sorting
+
+/// Library sort order (persisted in `@AppStorage("librarySort")`).
+enum LibrarySort: String, CaseIterable, Identifiable {
+    case recent, name, created
+    var id: String { rawValue }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .recent: return "Recently opened"
+        case .name: return "Name"
+        case .created: return "Date created"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .recent: return "clock"
+        case .name: return "textformat"
+        case .created: return "calendar"
+        }
+    }
+
+    func apply(_ list: [Notebook]) -> [Notebook] {
+        switch self {
+        case .recent:
+            return list.sorted { $0.openedAt > $1.openedAt }
+        case .name:
+            return list.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case .created:
+            return list.sorted { $0.createdAt > $1.createdAt }
+        }
+    }
+}
+
 // MARK: - Styles
 
 struct TilePressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.92 : 1)
             .animation(Theme.Motion.snappy, value: configuration.isPressed)
+    }
+}
+
+/// Sidebar / list row: soft ink wash when selected or pressed, radius 8.
+struct LibraryRowStyle: ButtonStyle {
+    var selected: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Theme.Colors.accentSoft)
+                    .opacity(selected ? 1 : (configuration.isPressed ? 0.7 : 0))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .animation(Theme.Motion.fade, value: configuration.isPressed)
     }
 }
 
@@ -280,16 +363,65 @@ struct TilePressStyle: ButtonStyle {
 struct PrimaryCapsuleLabel: View {
     let key: LocalizedStringKey
     let systemImage: String
+    var showsChevron = false
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: systemImage).font(.system(size: 16, weight: .bold))
+            Image(systemName: systemImage).font(.system(size: 15, weight: .bold))
             L(key).font(Theme.Font.subhead)
+            if showsChevron {
+                Rectangle().fill(Theme.Colors.onAccent.opacity(0.28)).frame(width: 1, height: 18)
+                    .padding(.leading, 2)
+                Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold))
+                    .opacity(0.85)
+            }
         }
         .foregroundStyle(Theme.Colors.onAccent)
         .padding(.horizontal, 16)
         .frame(height: 42)
         .background(Theme.Colors.accent,
                     in: RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
+    }
+}
+
+/// Secondary outlined button label (1 pt rule, paper surface).
+struct SecondaryButtonLabel: View {
+    let key: LocalizedStringKey
+    var systemImage: String?
+    var body: some View {
+        HStack(spacing: 8) {
+            if let systemImage { Image(systemName: systemImage).font(.system(size: 15, weight: .semibold)) }
+            L(key).font(Theme.Font.subhead)
+        }
+        .foregroundStyle(Theme.Colors.textPrimary)
+        .padding(.horizontal, 16)
+        .frame(height: 42)
+        .background(Theme.Colors.surface,
+                    in: RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
+        .hairline(radius: Theme.Radius.button)
+        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
+    }
+}
+
+/// Mono uppercase eyebrow in the Library table.
+struct Eyebrow: View {
+    let text: Text
+    var color: Color = Theme.Colors.textTertiary
+    init(_ key: LocalizedStringKey, color: Color = Theme.Colors.textTertiary) {
+        self.text = L(key)
+        self.color = color
+    }
+    init(verbatim: String, color: Color = Theme.Colors.textTertiary) {
+        self.text = Text(verbatim)
+        self.color = color
+    }
+    var body: some View {
+        text
+            .font(Theme.Font.eyebrow)
+            .textCase(.uppercase)
+            .tracking(0.8)
+            .foregroundStyle(color)
+            .lineLimit(1)
     }
 }
 

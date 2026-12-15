@@ -62,6 +62,8 @@ final class AITests: XCTestCase {
         let summarize = element("aiChip-summarize")
         XCTAssertTrue(summarize.waitForExistence(timeout: 5), "quick-action chips did not appear")
         XCTAssertTrue(element("aiChip-solve").exists)
+        XCTAssertTrue(element("aiChip-hint").exists && element("aiChip-check").exists, "secondary actions missing")
+        XCTAssertTrue(element("aiAskField").exists, "Ask field missing")
         sleep(1) // let the staggered spring-in settle
         shot("30-chips")
 

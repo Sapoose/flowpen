@@ -21,6 +21,16 @@
         }
       }
     },
+    "+%lld follow-ups": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+%lld devam sorusu"
+          }
+        }
+      }
+    },
     "AI": {
       "localizations": {
         "tr": {
@@ -151,6 +161,16 @@
         }
       }
     },
+    "Circle a region with the AI pen, or scribble over it, then pick an action.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI kalemiyle bir bölgeyi çevrele ya da üzerini karala, sonra bir işlem seç."
+          }
+        }
+      }
+    },
     "Close": {
       "localizations": {
         "tr": {
@@ -167,6 +187,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Kopyala"
+          }
+        }
+      }
+    },
+    "Copy as Markdown + LaTeX": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Markdown + LaTeX olarak kopyala"
+          }
+        }
+      }
+    },
+    "Copy text": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Metni kopyala"
           }
         }
       }
@@ -211,6 +251,16 @@
         }
       }
     },
+    "Drawing still works. Try again when you're back online.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Çizim çalışmaya devam eder. Bağlantı gelince tekrar dene."
+          }
+        }
+      }
+    },
     "Explain more": {
       "localizations": {
         "tr": {
@@ -247,6 +297,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cevabı kart yap"
+          }
+        }
+      }
+    },
+    "Graph": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grafik"
           }
         }
       }
@@ -311,12 +371,52 @@
         }
       }
     },
-    "No questions yet. Circle a region with the AI pen.": {
+    "No answer yet": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Henüz soru sormadın. Sihirli kalemle bir bölgeyi çevrele."
+            "value": "Henüz cevap yok"
+          }
+        }
+      }
+    },
+    "No questions on this page.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu sayfada soru yok."
+          }
+        }
+      }
+    },
+    "No questions yet.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Henüz soru sormadın."
+          }
+        }
+      }
+    },
+    "Note": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not"
+          }
+        }
+      }
+    },
+    "Offline — drawing works; AI returns when you're back.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Çevrimdışı — çizim ve notlar çalışır, AI bağlanınca gelir."
           }
         }
       }
@@ -331,12 +431,12 @@
         }
       }
     },
-    "Offline — drawing works; AI returns when you're back.": {
+    "p. %lld": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Çevrimdışı — çizim ve notlar çalışır, AI bağlanınca gelir."
+            "value": "s. %lld"
           }
         }
       }
@@ -427,16 +527,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Uygulamayla aynı"
-          }
-        }
-      }
-    },
-    "Scope": {
-      "localizations": {
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Kapsam"
           }
         }
       }
@@ -571,6 +661,16 @@
         }
       }
     },
+    "The answer stopped early. Your question is saved — try again.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cevap yarıda kesildi. Sorun kayıtlı — tekrar dene."
+          }
+        }
+      }
+    },
     "Thinking…": {
       "localizations": {
         "tr": {
@@ -597,6 +697,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bu sayfa"
+          }
+        }
+      }
+    },
+    "Today": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bugün"
           }
         }
       }
@@ -641,6 +751,16 @@
         }
       }
     },
+    "Watch out": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dikkat"
+          }
+        }
+      }
+    },
     "What should I do with this selection?": {
       "localizations": {
         "tr": {
@@ -661,12 +781,32 @@
         }
       }
     },
-    "You're offline. Drawing still works — try again when you're back online.": {
+    "Yesterday": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Çevrimdışısın. Çizim çalışmaya devam ediyor — bağlanınca tekrar dene."
+            "value": "Dün"
+          }
+        }
+      }
+    },
+    "You asked": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sorduğun"
+          }
+        }
+      }
+    },
+    "You're offline": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Çevrimdışısın"
           }
         }
       }
@@ -681,22 +821,22 @@
         }
       }
     },
+    "Your question is saved — try again.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sorun kayıtlı — tekrar dene."
+          }
+        }
+      }
+    },
     "Your questions reset at midnight.": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Hakların gece yarısı yenilenir."
-          }
-        }
-      }
-    },
-    "p. %lld": {
-      "localizations": {
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "s. %lld"
           }
         }
       }

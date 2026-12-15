@@ -2,16 +2,35 @@ import UIKit
 
 /// Captures an AI lasso stroke (Pencil or finger), draws it with a subtle two-colour shimmer,
 /// auto-closes it on lift and settles into a solid AI-accent dashed outline.
+///
+/// Two gestures select a region:
+/// - **Circle** (a loop that comes back near its start and encloses area) → the drawn loop.
+/// - **Scribble / scan** (back-and-forth strokes, an open or near-straight drag) → the stroke's
+///   bounding box padded by a few points, sent as a rectangle path. While scribbling, the stroke
+///   widens into a translucent highlighter band so the student sees they're covering an area.
 /// The editor adds it above the PDF view while `tool == .aiLasso`.
 final class AILassoView: UIView {
 
-    /// Closed path in this view's coordinates. Not called for taps / near-zero-size strokes.
+    /// Closed path in this view's coordinates (the loop, or a rectangle for a scribble).
+    /// Not called for taps / near-zero-size strokes.
     var onComplete: ((CGPath) -> Void)?
 
     // Layers
     private let fillLayer = CAShapeLayer()
     private let strokeGradient = CAGradientLayer()
     private let strokeMask = CAShapeLayer()
+    /// Wide translucent highlighter band, shown once the gesture reads as a scribble.
+    private let bandLayer = CAShapeLayer()
+
+    /// Scribble detection while drawing: direction reversals of the (resampled) stroke.
+    private var reversals = 0
+    private var lastDirAnchor: CGPoint?
+    private var lastDir: CGVector?
+    private var scribbleLive = false
+
+    private static let bandWidth: CGFloat = 14
+    private static let bandAlpha: CGFloat = 0.18
+    private static let scribblePad: CGFloat = 7
 
     // Stroke state
     private var points: [CGPoint] = []
@@ -45,6 +64,14 @@ final class AILassoView: UIView {
         fillLayer.opacity = 0
         layer.addSublayer(fillLayer)
 
+        bandLayer.fillColor = nil
+        bandLayer.strokeColor = accent.withAlphaComponent(Self.bandAlpha).cgColor
+        bandLayer.lineWidth = Self.bandWidth
+        bandLayer.lineCap = .round
+        bandLayer.lineJoin = .round
+        bandLayer.opacity = 0
+        layer.addSublayer(bandLayer)
+
         strokeMask.fillColor = nil
         strokeMask.strokeColor = UIColor.black.cgColor
         strokeMask.lineWidth = 3
@@ -66,7 +93,7 @@ final class AILassoView: UIView {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for l in [strokeGradient, fillLayer] as [CALayer] { l.frame = bounds }
+        for l in [strokeGradient, fillLayer, bandLayer] as [CALayer] { l.frame = bounds }
         strokeMask.frame = bounds
         CATransaction.commit()
     }
@@ -108,6 +135,7 @@ final class AILassoView: UIView {
         clear(animated: false)
         activeTouch = t
         points = [t.location(in: self)]
+        resetScribbleTracking(at: points[0])
         layer.removeAllAnimations()
         alpha = 1
         startShimmer()
@@ -121,6 +149,7 @@ final class AILassoView: UIView {
             let p = s.location(in: self)
             if let last = points.last, hypot(p.x - last.x, p.y - last.y) < 1.5 { continue }
             points.append(p)
+            trackDirection(p)
         }
         updatePath(closed: false)
     }
@@ -162,20 +191,88 @@ final class AILassoView: UIView {
         CATransaction.setDisableActions(true)
         let p = smoothPath(closed: closed)
         strokeMask.path = p
+        if scribbleLive {
+            bandLayer.path = p
+            bandLayer.strokeColor = accent.withAlphaComponent(Self.bandAlpha).cgColor
+        }
         CATransaction.commit()
     }
 
+    // MARK: Gesture classification
+
+    private func resetScribbleTracking(at p: CGPoint) {
+        reversals = 0
+        lastDirAnchor = p
+        lastDir = nil
+        scribbleLive = false
+    }
+
+    /// Resamples the stroke every ~10 pt and counts sharp direction reversals (> ~110°).
+    /// Two or more reversals → the student is scanning back and forth: show the band.
+    private func trackDirection(_ p: CGPoint) {
+        guard let anchor = lastDirAnchor else { lastDirAnchor = p; return }
+        let dx = p.x - anchor.x, dy = p.y - anchor.y
+        let len = hypot(dx, dy)
+        guard len >= 10 else { return }
+        let dir = CGVector(dx: dx / len, dy: dy / len)
+        if let prev = lastDir, prev.dx * dir.dx + prev.dy * dir.dy < -0.35 { reversals += 1 }
+        lastDir = dir
+        lastDirAnchor = p
+        if !scribbleLive && reversals >= 2 {
+            scribbleLive = true
+            // Fade the highlighter band in once; the thin shimmer line stays on top.
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = 0.15
+            bandLayer.add(fade, forKey: "fadeIn")
+            bandLayer.opacity = 1
+        }
+    }
+
+    /// Loop when the stroke returns near its start, mostly encloses area and isn't a dense
+    /// back-and-forth. Everything else (zig-zag, open or near-straight drags) is a scribble.
+    private func isLoop(box: CGRect) -> Bool {
+        guard points.count >= 8, let first = points.first, let last = points.last else { return false }
+        let diag = hypot(box.width, box.height)
+        guard diag > 0 else { return false }
+        let gap = hypot(last.x - first.x, last.y - first.y)
+        var length: CGFloat = 0
+        var area2: CGFloat = 0
+        for i in 0..<points.count {
+            let a = points[i], b = points[(i + 1) % points.count]
+            if i < points.count - 1 { length += hypot(b.x - a.x, b.y - a.y) }
+            area2 += a.x * b.y - b.x * a.y
+        }
+        let perimeter = 2 * (box.width + box.height)
+        let enclosed = abs(area2) / 2 / max(1, box.width * box.height)
+        return gap < 0.35 * diag && enclosed > 0.3 && length <= 2.5 * perimeter && reversals < 4
+    }
+
     private func finish() {
-        let path = smoothPath(closed: true)
-        let box = path.boundingBoxOfPath
+        let loopPath = smoothPath(closed: true)
+        let box = loopPath.boundingBoxOfPath
         // Taps and tiny scribbles select nothing.
         guard points.count >= 3, box.width >= 12 || box.height >= 12, max(box.width, box.height) >= 16 else {
             clear(animated: true)
             return
         }
+        let loop = isLoop(box: box)
+        let path: CGPath = loop ? loopPath
+            : UIBezierPath(rect: box.insetBy(dx: -Self.scribblePad, dy: -Self.scribblePad)
+                .intersection(bounds.isEmpty ? .infinite : bounds)).cgPath
 
         // Morph: close the path, settle into a solid accent dashed outline, fade in the fill.
         stopShimmer()
+        if !loop {
+            // Different point structure: swap to the rectangle directly (a path morph would
+            // tangle); the band fade + dashed outline below carry the transition.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            strokeMask.path = path
+            fillLayer.path = path
+            CATransaction.commit()
+        }
         CATransaction.begin()
         CATransaction.setAnimationDuration(0.28)
         CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
@@ -186,6 +283,7 @@ final class AILassoView: UIView {
         strokeMask.lineWidth = Theme.Line.aiOutline
         strokeMask.lineDashPattern = Theme.Line.aiDash.map { NSNumber(value: Double($0)) }
         fillLayer.opacity = 1
+        bandLayer.opacity = 0   // the highlighter band dissolves into the rectangle selection
         CATransaction.commit()
 
         if !UIAccessibility.isReduceMotionEnabled {
@@ -220,7 +318,12 @@ final class AILassoView: UIView {
             self.strokeMask.lineWidth = 3
             self.strokeMask.lineDashPattern = nil
             self.strokeMask.removeAnimation(forKey: "dash")
+            self.bandLayer.path = nil
+            self.bandLayer.opacity = 0
+            self.bandLayer.removeAllAnimations()
             CATransaction.commit()
+            self.scribbleLive = false
+            self.reversals = 0
             self.stopShimmer()
             self.points = []
         }

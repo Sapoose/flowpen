@@ -700,6 +700,496 @@
           }
         }
       }
+    },
+    "%lld AI questions": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld AI sorusu"
+          }
+        }
+      }
+    },
+    "AI answers follow the answer language in the AI section. You can also change this in iOS Settings › FlowPen › Language.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI cevapları, AI bölümündeki cevap dilini izler. Uygulama dilini iOS Ayarlar › FlowPen › Dil bölümünden de değiştirebilirsin."
+          }
+        }
+      }
+    },
+    "After a Pencil double-tap, go back when you lift.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pencil’a çift dokunduktan sonra, kalemi kaldırınca geri dön."
+          }
+        }
+      }
+    },
+    "Answers in your language": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cevaplar senin dilinde"
+          }
+        }
+      }
+    },
+    "App language": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uygulama dili"
+          }
+        }
+      }
+    },
+    "Appearance": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Görünüm"
+          }
+        }
+      }
+    },
+    "Ask": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sor"
+          }
+        }
+      }
+    },
+    "Back": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geri"
+          }
+        }
+      }
+    },
+    "Blank pages for handwriting": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El yazısı için boş sayfalar"
+          }
+        }
+      }
+    },
+    "Choose the language the tutor answers in. You can change it any time in Settings.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öğretmenin hangi dilde cevap vereceğini seç. Ayarlar’dan istediğin zaman değiştirebilirsin."
+          }
+        }
+      }
+    },
+    "Circle it to ask": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Çiz, sor"
+          }
+        }
+      }
+    },
+    "Classic ink engine": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klasik mürekkep motoru"
+          }
+        }
+      }
+    },
+    "Cloth cover": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bez kapak"
+          }
+        }
+      }
+    },
+    "Colours, widths and eraser mode go back to defaults.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Renkler, kalınlıklar ve silgi modu varsayılana döner."
+          }
+        }
+      }
+    },
+    "Continue": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Devam et"
+          }
+        }
+      }
+    },
+    "Dark": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Koyu"
+          }
+        }
+      }
+    },
+    "Date created": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Oluşturma tarihi"
+          }
+        }
+      }
+    },
+    "Drop PDFs to import": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İçe aktarmak için PDF’leri bırak"
+          }
+        }
+      }
+    },
+    "First page": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İlk sayfa"
+          }
+        }
+      }
+    },
+    "From Files or iCloud Drive": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dosyalar’dan veya iCloud Drive’dan"
+          }
+        }
+      }
+    },
+    "Get started": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Başla"
+          }
+        }
+      }
+    },
+    "Library previews": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kütüphane önizlemesi"
+          }
+        }
+      }
+    },
+    "Light": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Açık"
+          }
+        }
+      }
+    },
+    "Next": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İleri"
+          }
+        }
+      }
+    },
+    "Not now": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Şimdi değil"
+          }
+        }
+      }
+    },
+    "Notebooks live on this iPad. Export one as a PDF from its long-press menu in the library.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Defterler bu iPad’de saklanır. Kütüphanede bir deftere uzun basıp PDF olarak dışa aktarabilirsin."
+          }
+        }
+      }
+    },
+    "On this iPad": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu iPad’de"
+          }
+        }
+      }
+    },
+    "Open any PDF and write with Apple Pencil. Your finger scrolls and zooms; ink stays put.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Herhangi bir PDF’i aç ve Apple Pencil ile yaz. Parmağın kaydırır ve yakınlaştırır; mürekkep yerinde kalır."
+          }
+        }
+      }
+    },
+    "Or drop PDFs anywhere on this page": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ya da PDF’leri bu sayfaya sürükle"
+          }
+        }
+      }
+    },
+    "PDF pages always stay paper-white, even in dark mode.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PDF sayfaları koyu modda bile kâğıt beyazı kalır."
+          }
+        }
+      }
+    },
+    "Page %lld of %lld": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sayfa %1$lld / %2$lld"
+          }
+        }
+      }
+    },
+    "Pencil & Ink": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalem ve mürekkep"
+          }
+        }
+      }
+    },
+    "Pick the blue nib and draw a loop around a problem. The tutor explains it step by step, next to your page.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mavi ucu seç ve bir sorunun etrafına halka çiz. Öğretmen, sayfanın yanında adım adım açıklar."
+          }
+        }
+      }
+    },
+    "Reset pens & highlighters": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalemleri ve fosforluları sıfırla"
+          }
+        }
+      }
+    },
+    "Restored": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sıfırlandı"
+          }
+        }
+      }
+    },
+    "Show each notebook's first page or a plain cover.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Her defterin ilk sayfasını ya da sade bir kapak göster."
+          }
+        }
+      }
+    },
+    "Show the welcome tour": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tanıtımı yeniden göster"
+          }
+        }
+      }
+    },
+    "Skip": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geç"
+          }
+        }
+      }
+    },
+    "Sort by": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sıralama"
+          }
+        }
+      }
+    },
+    "Step %lld of %lld": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adım %1$lld / %2$lld"
+          }
+        }
+      }
+    },
+    "Step by step": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adım adım"
+          }
+        }
+      }
+    },
+    "Storage": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Depolama"
+          }
+        }
+      }
+    },
+    "Theme": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tema"
+          }
+        }
+      }
+    },
+    "Tool changes apply to the next notebook you open.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Araç değişiklikleri açtığın bir sonraki defterde geçerli olur."
+          }
+        }
+      }
+    },
+    "Toolbar position": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Araç çubuğu konumu"
+          }
+        }
+      }
+    },
+    "Use Apple's PencilKit canvas if drawing ever misbehaves.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Çizimde sorun olursa Apple’ın PencilKit tuvalini kullan."
+          }
+        }
+      }
+    },
+    "Where the editor's tools dock.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Düzenleyici araçlarının yerleştiği kenar."
+          }
+        }
+      }
+    },
+    "Write": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yaz"
+          }
+        }
+      }
+    },
+    "Write right on the page": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Doğrudan sayfaya yaz"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -41,8 +41,39 @@ final class LibraryTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "settingsDone").firstMatch.waitForExistence(timeout: 5)
                       || app.buttons["Done"].firstMatch.waitForExistence(timeout: 2))
         attach(app, "12-settings")
+        app.swipeUp()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "storageStats").firstMatch.waitForExistence(timeout: 5))
+        attach(app, "12b-settings-storage")
         let sDone = app.descendants(matching: .any).matching(identifier: "settingsDone").firstMatch
         if sDone.exists { sDone.tap() } else { app.buttons["Done"].firstMatch.tap() }
+    }
+
+    func testLibrarySortByName() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uitest"]
+        app.launch()
+        XCTAssertTrue(app.buttons["notebookTile-Calculus Sample"].waitForExistence(timeout: 30))
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "onboarding").firstMatch.exists)
+
+        app.buttons["sortButton"].tap()
+        let byName = app.buttons["Name"].firstMatch
+        XCTAssertTrue(byName.waitForExistence(timeout: 5))
+        byName.tap()
+
+        // Alphabetical: "Calculus Sample" comes before "World History".
+        let first = app.buttons["notebookTile-Calculus Sample"]
+        let last = app.buttons["notebookTile-World History"]
+        XCTAssertTrue(last.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(first.frame.minY, last.frame.minY)
+        if first.frame.minY == last.frame.minY {
+            XCTAssertLessThan(first.frame.minX, last.frame.minX)
+        }
+        attach(app, "14-library-sorted")
+
+        // Restore the default so later runs start from "Recently opened".
+        app.buttons["sortButton"].tap()
+        let recent = app.buttons["Recently opened"].firstMatch
+        if recent.waitForExistence(timeout: 5) { recent.tap() }
     }
 
     func testLibraryDark() throws {

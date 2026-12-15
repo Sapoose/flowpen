@@ -163,7 +163,7 @@
   }
 
   /** Builds a graph card element from the JSON spec. Throws on invalid specs. */
-  function buildGraph(spec, width) {
+  function buildGraph(spec, width, opts) {
     if (!spec || !Array.isArray(spec.functions)) throw new Error("no functions");
     var fns = spec.functions.slice(0, 6).map(function (f) {
       var expr = typeof f === "string" ? f : f.expr;
@@ -189,26 +189,41 @@
       } else yr = [-10, 10];
     }
 
+    opts = opts || {};
     var card = document.createElement("div");
     card.className = "fp-graph";
+    // Header strip: eyebrow "GRAPH" + the plotted functions as a legend.
+    var head = document.createElement("div");
+    head.className = "fp-graph-head";
+    var eyebrow = document.createElement("span");
+    eyebrow.className = "eyebrow";
+    eyebrow.textContent = opts.label || "Graph";
+    head.appendChild(eyebrow);
+    var legend = document.createElement("span");
+    legend.className = "legend";
+    head.appendChild(legend);
+    card.appendChild(head);
     var canvas = document.createElement("canvas");
     card.appendChild(canvas);
     var dpr = global.devicePixelRatio || 2;
-    var W = Math.max(200, width - 20), H = 220;
+    // Card has 1px borders and 8px canvas padding on each side.
+    var W = Math.max(200, width - 18), H = opts.compact ? 176 : 220;
     canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
     canvas.style.height = H + "px";
     var ctx = canvas.getContext("2d");
     ctx.scale(dpr, dpr);
 
     var colors = [cssVar("--accent"), cssVar("--series-2"), cssVar("--series-3"), cssVar("--series-4")];
-    var textC = cssVar("--text-tertiary"), gridC = cssVar("--stroke"), primary = cssVar("--text-primary");
-    var L = 34, R = 10, T = 8, B = 22; // plot margins for labels
+    var textC = cssVar("--text-tertiary"), gridC = cssVar("--rule-soft") || cssVar("--stroke"),
+        primary = cssVar("--text-secondary"), dotFill = cssVar("--surface");
+    var mono = "ui-monospace, 'SF Mono', Menlo, monospace";
+    var L = 34, R = 10, T = 10, B = 22; // plot margins for labels
     var pw = W - L - R, ph = H - T - B;
     function sx(x) { return L + (x - xr[0]) / (xr[1] - xr[0]) * pw; }
     function sy(y) { return T + (1 - (y - yr[0]) / (yr[1] - yr[0])) * ph; }
 
-    // Grid + ticks
-    ctx.font = "11px -apple-system, system-ui, sans-serif";
+    // Grid + ticks (1px soft rules, mono 10 labels)
+    ctx.font = "10px " + mono;
     ctx.lineWidth = 1;
     var xs = niceStep(xr[1] - xr[0], Math.max(4, Math.round(pw / 70)));
     var ysS = niceStep(yr[1] - yr[0], Math.max(3, Math.round(ph / 45)));
@@ -217,7 +232,7 @@
     for (var gx = Math.ceil(xr[0] / xs) * xs; gx <= xr[1] + 1e-9; gx += xs) {
       var px = Math.round(sx(gx)) + 0.5;
       ctx.beginPath(); ctx.moveTo(px, T); ctx.lineTo(px, T + ph); ctx.stroke();
-      ctx.fillText(fmt(gx, xs), px, T + ph + 5);
+      ctx.fillText(fmt(gx, xs), px, T + ph + 6);
     }
     ctx.textAlign = "right"; ctx.textBaseline = "middle";
     for (var gy = Math.ceil(yr[0] / ysS) * ysS; gy <= yr[1] + 1e-9; gy += ysS) {
@@ -225,10 +240,11 @@
       ctx.beginPath(); ctx.moveTo(L, py); ctx.lineTo(L + pw, py); ctx.stroke();
       ctx.fillText(fmt(gy, ysS), L - 6, py);
     }
-    // Axes
-    ctx.strokeStyle = textC; ctx.lineWidth = 1.2;
+    // Axes (1px, tertiary)
+    ctx.strokeStyle = textC; ctx.lineWidth = 1;
+    var axisY = (yr[0] <= 0 && yr[1] >= 0) ? Math.round(sy(0)) + 0.5 : T + ph + 0.5;
     if (xr[0] <= 0 && xr[1] >= 0) { var ax = Math.round(sx(0)) + 0.5; ctx.beginPath(); ctx.moveTo(ax, T); ctx.lineTo(ax, T + ph); ctx.stroke(); }
-    if (yr[0] <= 0 && yr[1] >= 0) { var ay = Math.round(sy(0)) + 0.5; ctx.beginPath(); ctx.moveTo(L, ay); ctx.lineTo(L + pw, ay); ctx.stroke(); }
+    if (yr[0] <= 0 && yr[1] >= 0) { ctx.beginPath(); ctx.moveTo(L, axisY); ctx.lineTo(L + pw, axisY); ctx.stroke(); }
 
     // Curves (clipped, break at gaps / asymptotes)
     ctx.save();
@@ -250,36 +266,47 @@
     });
     ctx.restore();
 
-    // Points
+    // Key points: dashed drop line to the x-axis, 9pt ring (surface fill, 2pt AI line), mono label.
     (spec.points || []).slice(0, 12).forEach(function (pt) {
       var x = +pt.x, y = +pt.y;
       if (!isFinite(x) || !isFinite(y)) return;
       var px = sx(x), py = sy(y);
       if (px < L - 1 || px > L + pw + 1 || py < T - 1 || py > T + ph + 1) return;
-      ctx.beginPath(); ctx.arc(px, py, 4.5, 0, Math.PI * 2);
-      ctx.fillStyle = colors[0]; ctx.fill();
-      ctx.lineWidth = 2; ctx.strokeStyle = cssVar("--surface-sunken"); ctx.stroke();
-      if (pt.label) {
-        ctx.font = "600 12px -apple-system, system-ui, sans-serif";
-        ctx.fillStyle = primary; ctx.textBaseline = "bottom";
-        var label = String(pt.label).slice(0, 24);
-        var tw = ctx.measureText(label).width;
-        var left = px + 7 + tw > L + pw;
-        ctx.textAlign = left ? "right" : "left";
-        ctx.fillText(label, left ? px - 7 : px + 7, Math.max(T + 14, py - 4));
+      if (Math.abs(py - axisY) > 6) {
+        ctx.save();
+        ctx.setLineDash([3, 3]); ctx.lineWidth = 1; ctx.strokeStyle = colors[0]; ctx.globalAlpha = 0.6;
+        ctx.beginPath(); ctx.moveTo(Math.round(px) + 0.5, py); ctx.lineTo(Math.round(px) + 0.5, axisY); ctx.stroke();
+        ctx.restore();
       }
+      ctx.beginPath(); ctx.arc(px, py, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = dotFill; ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = colors[0]; ctx.stroke();
+      var label = (pt.label ? String(pt.label).slice(0, 18) + " " : "") + "(" + fmtPt(x) + ", " + fmtPt(y) + ")";
+      label = label.toLocaleUpperCase();
+      ctx.font = "500 10px " + mono;
+      ctx.fillStyle = primary; ctx.textBaseline = "bottom";
+      var tw = ctx.measureText(label).width;
+      var left = px + 8 + tw > L + pw;
+      ctx.textAlign = left ? "right" : "left";
+      var lx = left ? px - 8 : px + 8, ly = Math.max(T + 12, py - 5);
+      // Halo in the block colour keeps the label legible where it crosses a curve or grid line.
+      ctx.lineWidth = 3; ctx.lineJoin = "round"; ctx.strokeStyle = cssVar("--surface-sunken");
+      ctx.strokeText(label, lx, ly);
+      ctx.fillText(label, lx, ly);
     });
 
-    var legend = document.createElement("div");
-    legend.className = "legend";
     fns.forEach(function (f, k) {
       var s = document.createElement("span");
       s.style.setProperty("--c", colors[k % colors.length]);
       s.textContent = String(f.label).slice(0, 40);
       legend.appendChild(s);
     });
-    card.appendChild(legend);
     return card;
+  }
+
+  function fmtPt(v) {
+    var r = Math.round(v * 100) / 100;
+    return String(r).replace("-", "\u2212");
   }
 
   global.FPPlot = { compile: compile, buildGraph: buildGraph };

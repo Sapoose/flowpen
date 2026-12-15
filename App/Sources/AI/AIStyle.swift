@@ -42,9 +42,16 @@ struct AIThumbnail: View {
     @State private var image: UIImage?
 
     var body: some View {
-        Group {
+        ZStack {
+            // The crop is a piece of the (paper-white) page: show all of it, letterboxed on page
+            // paper, so a wide selection reads as the region the student circled.
             if let image = image ?? controller.cropImage(for: thread) {
-                Image(uiImage: image).resizable().scaledToFill()
+                Theme.Colors.solutionPaper
+                Image(uiImage: image)
+                    .resizable()
+                    .interpolation(.medium)
+                    .scaledToFit()
+                    .padding(side >= 48 ? 4 : 2)
             } else {
                 Theme.Colors.surfaceSunken
             }
@@ -145,5 +152,70 @@ struct AIChipLabel: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
             .strokeBorder(prominent ? AIStyle.accent : Theme.Colors.rule, lineWidth: AIStyle.hairline))
         .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
+    }
+}
+
+/// Quick-action tray buttons (DESIGN §8): the primary action is a solid Cobalt button, the next
+/// two are tall outlined buttons, the rest are compact chips (`AIChipLabel`).
+struct AITrayButtonLabel: View {
+    enum Tier { case primary, secondary }
+    var title: String
+    var symbol: String
+    var tier: Tier
+    /// Fill the available width (narrow landscape tray).
+    var stretch = false
+
+    var body: some View {
+        let primary = tier == .primary
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(primary ? Theme.Colors.onAi : AIStyle.line)
+            Text(title)
+                .font(.system(size: 15, weight: primary ? .semibold : .medium))
+                .foregroundStyle(primary ? Theme.Colors.onAi : Theme.Colors.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+        }
+        .padding(.horizontal, primary ? 16 : 14)
+        .frame(height: 44)
+        .frame(maxWidth: stretch ? .infinity : nil)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+            .fill(primary ? AIStyle.accent : Theme.Colors.surface))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+            .strokeBorder(primary ? AIStyle.accent : Theme.Colors.rule, lineWidth: AIStyle.hairline))
+        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
+    }
+}
+
+/// Outlined text button (Retry, OK): 1 pt rule, radius 8, 36 tall.
+struct AIOutlinedButtonLabel: View {
+    var title: String
+    var symbol: String?
+    var body: some View {
+        HStack(spacing: 6) {
+            if let symbol { Image(systemName: symbol).font(.system(size: 13, weight: .semibold)) }
+            Text(title).font(.system(size: 14, weight: .semibold))
+        }
+        .foregroundStyle(Theme.Colors.textPrimary)
+        .padding(.horizontal, 12)
+        .frame(height: 36)
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .strokeBorder(Theme.Colors.rule, lineWidth: Theme.Line.rule))
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
+/// Small mono uppercase label (eyebrow).
+struct AIEyebrow: View {
+    var text: String
+    var color: Color = Theme.Colors.textTertiary
+    var body: some View {
+        Text(text)
+            .font(Theme.Font.eyebrow)
+            .textCase(.uppercase)
+            .tracking(0.8)
+            .foregroundStyle(color)
+            .lineLimit(1)
     }
 }

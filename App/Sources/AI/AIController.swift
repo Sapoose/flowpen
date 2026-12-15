@@ -340,9 +340,18 @@ final class AIController: ObservableObject, AISelectionHandling {
         AppSettings.shared.answerMode = answerMode
     }
 
-    func copyAnswer() {
+    /// Copies the latest answer. Default: readable plain text (Markdown stripped, LaTeX kept)
+    /// with the Markdown source attached as a second representation; `asMarkdown` copies the source.
+    func copyAnswer(asMarkdown: Bool = false) {
         guard let text = thread?.messages.last(where: { $0.role == .assistant })?.text else { return }
-        UIPasteboard.general.string = text
+        if asMarkdown {
+            UIPasteboard.general.string = text
+        } else {
+            UIPasteboard.general.items = [[
+                "public.utf8-plain-text": AIAnswerText.plain(text),
+                "net.daringfireball.markdown": text
+            ]]
+        }
     }
 
     func toggleSpeak() {

@@ -1,21 +1,39 @@
-/* FlowPen answer renderer. Tokens mirror docs/DESIGN.md §1-3. */
-/* Fallback tokens (Theme v2 "Study Paper"); Swift overrides them via setTheme() from Theme.swift. */
+/* FlowPen answer renderer — "Study Paper" reading layout. Tokens mirror docs/DESIGN.md §1-3, §9.
+   Fallback tokens below; Swift overrides them via setTheme() from Theme.swift. */
+
+/* Brand heading face (bundled in the app root; Web/ is a folder reference beside it).
+   Headings only, one static weight — never synthesize bold/italic. */
+@font-face {
+  font-family: "FPFraunces";
+  src: local("Fraunces72ptSoft-SemiBold"), url("../Fraunces72ptSoft-SemiBold.ttf") format("truetype");
+  font-weight: 400 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --text-primary: #1B1915;
   --text-secondary: #57524A;
   --text-tertiary: #8C857A;
-  --accent: #2F3FD0;              /* AI line (Theme.Colors.aiLine): links, bullets, step numerals, graph */
+  --accent: #2F3FD0;              /* AI line (Theme.Colors.aiLine): step numerals, hint bar, graph */
   --accent-soft: rgba(47, 63, 208, 0.07);
   --ai: #2F3FD0;                  /* solid AI fill (Theme.Colors.ai): caret */
   --surface: #FFFDF8;
   --surface-sunken: #EDE8DC;
   --stroke: #D6CDBA;              /* opaque 1 pt rule */
+  --rule-soft: #E6DFD0;           /* separators inside a group (between steps, table rows) */
+  --rule-strong: #1B1915;         /* final-answer outline */
   --danger: #C2412D;
+  --warning: #B7761C;
+  --success: #2E7D4F;
   --series-2: #57524A;
   --series-3: #2E7D4F;
   --series-4: #B7761C;
   --code-bg: #EDE8DC;
   --pad-x: 24px;                  /* sheet / panel; card uses 18px (body.compact) */
+  --serif: "FPFraunces", "Fraunces72ptSoft-SemiBold", "New York", ui-serif, Georgia, serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --sans: -apple-system, "SF Pro Text", system-ui, "Helvetica Neue", sans-serif;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -28,7 +46,11 @@
     --surface: #1A1A1C;
     --surface-sunken: #151517;
     --stroke: #323236;
+    --rule-soft: #29292C;
+    --rule-strong: #EDEAE3;
     --danger: #F07A64;
+    --warning: #E8A94A;
+    --success: #5FC48A;
     --series-2: #A9A59D;
     --series-3: #5FC48A;
     --series-4: #E8A94A;
@@ -45,167 +67,294 @@ html, body {
   -webkit-tap-highlight-color: transparent;
 }
 body {
-  font-family: -apple-system, "SF Pro Text", system-ui, "Helvetica Neue", sans-serif;
+  font-family: var(--sans);
   font-size: 17px;
-  line-height: 1.55;
+  line-height: 1.6;
   color: var(--text-primary);
   overflow-wrap: break-word;
   -webkit-font-smoothing: antialiased;
+  font-synthesis: none;
+  font-kerning: normal;
+  hanging-punctuation: first;
 }
-body.compact { font-size: 16px; --pad-x: 18px; }
-#root { padding: 4px var(--pad-x) 20px; }
+body.compact { font-size: 16px; line-height: 1.55; --pad-x: 18px; }
+/* Comfortable measure (~70 characters) on the wide portrait sheet; left-aligned with the header. */
+#root { padding: 14px var(--pad-x) 28px; max-width: calc(680px + 2 * var(--pad-x)); }
+body.compact #root { padding-top: 12px; padding-bottom: 20px; }
 
-/* Blocks */
-p { margin: 0 0 12px; }
-h1, h2, h3, h4 {
-  font-family: "New York", ui-serif, Georgia, serif;
-  font-weight: 600;
-  line-height: 1.3;
-  margin: 18px 0 8px;
-  letter-spacing: -0.01em;
+/* ---------- Shared label style (eyebrow): SF Mono 11, uppercase, tracked ---------- */
+.eyebrow, .final-k, .callout-k, .final-h, .question::before, th {
+  font: 500 11px/1.4 var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
-h1 { font-size: 21px; }
-h2 { font-size: 19px; }
-h3, h4 { font-size: 17px; }
-.turn > :first-child, #live > :first-child, .turn > .blk:first-child > :first-child { margin-top: 0; }
+
+/* ---------- Prose ---------- */
+p { margin: 0 0 14px; }
+h1, h2, h3 {
+  font-family: var(--serif);
+  font-weight: 600;
+  line-height: 1.25;
+  margin: 26px 0 10px;
+  letter-spacing: -0.005em;
+  color: var(--text-primary);
+}
+h1 { font-size: 23px; }
+h2 { font-size: 20px; }
+h3 { font-size: 18px; }
+h4, h5, h6 {
+  font: 600 1em/1.4 var(--sans);
+  margin: 20px 0 6px;
+}
+body.compact h1 { font-size: 21px; }
+body.compact h2 { font-size: 19px; }
+body.compact h3 { font-size: 17px; }
+.turn > .blk:first-child > :first-child, #live > :first-child { margin-top: 0; }
 strong { font-weight: 650; }
-a { color: var(--accent); text-decoration: none; }
-hr { border: none; height: 1px; background: var(--stroke); margin: 16px 0; }
+em { font-style: italic; }
+a { color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+hr { border: none; height: 1px; background: var(--stroke); margin: 22px 0; }
+
 blockquote {
-  margin: 0 0 12px;
-  padding: 2px 0 2px 12px;
+  margin: 0 0 14px;
+  padding: 0 0 0 14px;
   border-left: 2px solid var(--stroke);
   color: var(--text-secondary);
 }
+blockquote > :last-child { margin-bottom: 0; }
 
-ul, ol { margin: 0 0 12px; padding-left: 0; }
-ul { list-style: none; }
-ul > li { position: relative; padding-left: 20px; margin: 0 0 6px; }
+/* Bullets: small square ink marks, hanging. */
+ul, ol { margin: 0 0 14px; padding-left: 0; list-style: none; }
+ul > li { position: relative; padding-left: 20px; margin: 0 0 8px; }
 ul > li::before {
   content: "";
-  position: absolute; left: 6px; top: 0.68em;
-  width: 6px; height: 6px; border-radius: 50%;
+  position: absolute; left: 4px; top: 0.66em;
+  width: 5px; height: 5px; border-radius: 1px;
   background: var(--text-tertiary);
 }
-/* Numbered steps: mono numerals "01" in the AI line colour, hanging in the gutter. */
-ol { list-style: none; }
-ol > li {
-  position: relative;
-  padding-left: 34px;
-  margin: 0 0 10px;
-}
+li > p { margin-bottom: 8px; }
+li > :last-child { margin-bottom: 0; }
+li > ul, li > ol { margin-top: 8px; margin-bottom: 0; }
+
+/* Plain numbered lists (nested): mono numerals in the gutter. */
+ol > li { position: relative; padding-left: 30px; margin: 0 0 8px; }
 ol > li::before {
   content: attr(data-n);
-  position: absolute; left: 0; top: 0.18em;
-  width: 26px;
+  position: absolute; left: 0; top: 0.2em;
   color: var(--accent);
-  font: 600 13px/1.4 ui-monospace, "SF Mono", Menlo, monospace;
+  font: 600 13px/1.4 var(--mono);
   font-variant-numeric: tabular-nums;
 }
-li > p { margin-bottom: 6px; }
-li > ul, li > ol { margin-top: 6px; }
 
+/* ---------- Steps (DESIGN §9): numeral "01" + content, 1 pt soft rule between steps ---------- */
+.blk > ol > li { padding: 14px 0 14px 34px; margin: 0; border-top: 1px solid var(--rule-soft); }
+.blk > ol > li::before { top: calc(14px + 0.22em); }
+.blk > ol > li:first-child { border-top: none; padding-top: 2px; }
+.blk > ol > li:first-child::before { top: calc(2px + 0.22em); }
+.blk > ol { margin-bottom: 10px; }
+
+/* "**Step 2:** …" paragraphs and "### Step 2 — …" headings get the same numeral. */
+.step-p { position: relative; padding: 14px 0 0 34px; border-top: 1px solid var(--rule-soft); margin-bottom: 14px; }
+.step-p > .step-n { position: absolute; left: 0; top: calc(14px + 0.22em); }
+.turn > .blk:first-child > .step-p:first-child { border-top: none; padding-top: 0; }
+.turn > .blk:first-child > .step-p:first-child > .step-n { top: 0.22em; }
+.step-p > .step-body > :last-child { margin-bottom: 0; }
+.step-n {
+  color: var(--accent);
+  font: 600 13px/1.4 var(--mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+.step-h { padding-top: 16px; border-top: 1px solid var(--rule-soft); }
+.step-h > .step-n { display: inline-block; min-width: 34px; vertical-align: 0.12em; }
+.turn > .blk:first-child > .step-h:first-child { border-top: none; padding-top: 0; }
+
+/* ---------- Final answer (DESIGN §9): 1 pt ink outline, eyebrow · rule · answer ---------- */
+.final {
+  display: flex;
+  align-items: stretch;
+  gap: 14px;
+  margin: 20px 0 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 8px;
+}
+.final-k {
+  flex: none;
+  max-width: 34%;
+  display: flex; align-items: center;
+  padding-right: 14px;
+  border-right: 1px solid var(--stroke);
+  color: var(--text-primary);
+}
+.final-v { flex: 1; min-width: 0; align-self: center; }
+.final-v > :last-child { margin-bottom: 0; }
+.final-v strong { font-weight: 700; }
+.final .math-display { background: none; border: none; padding: 0; margin: 2px 0; text-align: left; }
+/* "## Final answer" heading form: the heading becomes the eyebrow, the next block is boxed. */
+.final-h { color: var(--text-primary); margin: 22px 0 8px; font-family: var(--mono); font-size: 11px; }
+.blk-final-h + .blk > :first-child {
+  margin-top: 0;
+  padding: 12px 16px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 8px;
+}
+.blk-final-h + .blk > p:first-child, .blk-final-h + .blk > .math-display:first-child { display: block; }
+
+/* ---------- Callouts: hint / note / watch-out (3 pt bar inside the leading edge) ---------- */
+.callout {
+  --bar: var(--text-tertiary);
+  margin: 4px 0 16px;
+  padding: 10px 14px 11px 17px;
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  box-shadow: inset 3px 0 0 var(--bar);
+  color: var(--text-primary);
+}
+.callout > :last-child, .callout-body > :last-child { margin-bottom: 0; }
+.callout-k { display: block; margin-bottom: 3px; color: var(--text-secondary); }
+.callout.hint { --bar: var(--accent); background: var(--accent-soft); border-color: transparent; }
+.callout.hint .callout-k { color: var(--accent); }
+.callout.warn { --bar: var(--warning); }
+.callout.warn .callout-k { color: var(--warning); }
+.callout.good { --bar: var(--success); }
+.callout.good .callout-k { color: var(--success); }
+
+/* ---------- Code ---------- */
 code {
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 0.88em;
+  font-family: var(--mono);
+  font-size: 0.86em;
   background: var(--code-bg);
+  border: 1px solid var(--rule-soft);
   border-radius: 4px;
-  padding: 1px 5px;
+  padding: 0 4px;
 }
 pre {
   background: var(--code-bg);
-  border: 1px solid var(--stroke);
+  border: 1px solid var(--rule-soft);
   border-radius: 8px;
   padding: 12px 14px;
   overflow-x: auto;
-  margin: 0 0 12px;
-  font-size: 14px;
-  line-height: 1.45;
+  margin: 2px 0 16px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  scrollbar-width: none;
 }
-pre code { background: none; padding: 0; font-size: inherit; }
+pre::-webkit-scrollbar { display: none; }
+pre code { background: none; border: none; padding: 0; font-size: inherit; }
 
-table { border-collapse: collapse; margin: 0 0 12px; font-size: 15px; display: block; overflow-x: auto; }
-th, td { border-bottom: 1px solid var(--stroke); padding: 6px 10px; text-align: left; }
-th { font-weight: 600; color: var(--text-secondary); }
+/* ---------- Tables: framed, mono header strip, soft row rules, tabular numbers ---------- */
+.table-wrap {
+  margin: 2px 0 16px;
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.table-wrap::-webkit-scrollbar { display: none; }
+table { width: 100%; border-collapse: collapse; font-size: 15px; line-height: 1.45; font-variant-numeric: tabular-nums; }
+th, td { padding: 8px 12px; text-align: left; vertical-align: top; }
+th { color: var(--text-secondary); background: var(--surface-sunken); border-bottom: 1px solid var(--stroke); white-space: nowrap; }
+td { border-top: 1px solid var(--rule-soft); }
+tr:first-child > td { border-top: none; }
+th .katex { text-transform: none; letter-spacing: 0; font-size: 1.2em; }
+th[align="center"], td[align="center"] { text-align: center; }
+th[align="right"], td[align="right"] { text-align: right; }
 
-/* Math */
-.katex { font-size: 1.08em; }
+/* ---------- Math ---------- */
+.katex { font-size: 1.07em; }
 .math-display {
   display: block;
-  margin: 8px 0 14px;
+  margin: 4px 0 16px;
+  padding: 12px 14px;
+  background: var(--surface-sunken);
+  border: 1px solid var(--rule-soft);
+  border-radius: 8px;
   overflow-x: auto;
   overflow-y: hidden;
   text-align: center;
-  padding: 2px 0;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
 }
 .math-display::-webkit-scrollbar { display: none; }
 .math-display .katex-display { margin: 0; }
-.math-error { color: var(--text-secondary); font-family: ui-monospace, "SF Mono", monospace; font-size: 0.9em; }
+.math-display .katex { font-size: 1.12em; }
+li .math-display, .step-body .math-display, .callout .math-display { margin: 8px 0 10px; }
+.math-error { color: var(--text-secondary); font-family: var(--mono); font-size: 0.9em; }
 
-/* Graph card */
+/* ---------- Graph block (DESIGN §9): sunken frame, header strip, plot ---------- */
 .fp-graph {
   background: var(--surface-sunken);
   border: 1px solid var(--stroke);
-  border-radius: 10px;
-  padding: 10px 10px 8px;
-  margin: 4px 0 14px;
+  border-radius: 8px;
+  margin: 4px 0 16px;
+  overflow: hidden;
 }
-.fp-graph canvas { display: block; width: 100%; height: 220px; }
-.fp-graph .legend {
-  display: flex; flex-wrap: wrap; gap: 4px 14px;
-  font-size: 13px; color: var(--text-secondary);
-  padding: 6px 4px 0;
+.fp-graph-head {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--rule-soft);
 }
-.fp-graph .legend span::before {
-  content: ""; display: inline-block; width: 14px; height: 3px; border-radius: 2px;
-  background: var(--c); margin-right: 6px; vertical-align: middle;
+.fp-graph-head .eyebrow { color: var(--text-tertiary); margin-right: 2px; }
+.fp-graph-head .legend { display: contents; }
+.fp-graph-head .legend span {
+  font: 500 13px/1.4 var(--sans);
+  color: var(--text-secondary);
+  white-space: nowrap;
 }
+.fp-graph-head .legend span::before {
+  content: ""; display: inline-block; width: 14px; height: 2.5px; border-radius: 2px;
+  background: var(--c); margin-right: 6px; vertical-align: 0.22em;
+}
+.fp-graph canvas { display: block; width: calc(100% - 16px); margin: 8px; height: 220px; }
 .fp-graph.pending, .fp-graph.invalid {
   height: 120px; display: flex; align-items: center; justify-content: center;
-  color: var(--text-tertiary); font-size: 13px;
+  color: var(--text-tertiary); font: 500 11px/1.4 var(--mono); letter-spacing: 0.08em; text-transform: uppercase;
 }
 
-/* Thread structure */
+/* ---------- Thread structure ---------- */
 .turn { margin-bottom: 8px; }
-/* User turns: an eyebrow label under a 1pt rule (not a pill). */
+/* Follow-up question: eyebrow "YOU ASKED" over the question, under a 1 pt rule. */
 .question {
   display: block;
-  margin: 20px 0 10px;
-  padding: 12px 0 0;
+  margin: 26px 0 14px;
+  padding: 14px 0 0;
   border-top: 1px solid var(--stroke);
-  font: 500 11px/1.45 ui-monospace, "SF Mono", Menlo, monospace;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-secondary);
+  font: 500 16px/1.45 var(--sans);
+  color: var(--text-primary);
   white-space: pre-wrap;
 }
-#history > .question:first-child { border-top: none; padding-top: 0; margin-top: 4px; }
+.question::before {
+  content: attr(data-label);
+  display: block;
+  margin-bottom: 4px;
+  color: var(--text-tertiary);
+}
+#history > .question:first-child { border-top: none; padding-top: 0; margin-top: 0; }
 .divider { display: none; }
 #live.dim { opacity: 0.6; transition: opacity 0.2s ease-out; }
 
-/* Streaming caret: 8x8 solid AI-accent dot, breathing. */
+/* Streaming caret: 8x8 Cobalt square (radius 2), breathing. Opacity-only animation (compositor). */
 .caret {
   display: inline-block;
-  width: 8px; height: 8px; border-radius: 50%;
-  margin-left: 4px; vertical-align: middle;
+  width: 8px; height: 8px; border-radius: 2px;
+  margin-left: 5px; vertical-align: 0.05em;
   background: var(--ai);
   animation: breathe 1.6s ease-in-out infinite alternate;
 }
-@keyframes breathe { from { opacity: 0.35; transform: scale(0.85); } to { opacity: 1; transform: scale(1.1); } }
+@keyframes breathe { from { opacity: 0.3; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .caret { animation: none; } }
 
-/* "New" capsule shown when the reader scrolled up during streaming. */
+/* "New" button shown when the reader scrolled up during streaming (DESIGN §9: ink fill). */
 #newBelow {
   position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%);
   border-radius: 8px;
-  padding: 6px 14px;
-  font: 600 13px ui-rounded, "SF Pro Rounded", -apple-system, sans-serif;
-  color: var(--accent);
-  border: 1px solid var(--stroke);
-  background: var(--surface);
-  box-shadow: 0 1px 2px rgba(0,0,0,0.06), 0 4px 10px rgba(0,0,0,0.06);
+  border: none;
+  padding: 7px 14px;
+  font: 600 13px var(--sans);
+  color: var(--surface);
+  background: var(--text-primary);
+  box-shadow: 0 1px 1px rgba(58, 46, 24, 0.08), 0 4px 12px rgba(58, 46, 24, 0.12);
 }
 #newBelow[hidden] { display: none; }
 

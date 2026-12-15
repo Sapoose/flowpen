@@ -44,7 +44,7 @@ struct AIAnswerContainer: View {
     }
 
     private var sidePanel: some View {
-        let top = Theme.Size.topBarHeight
+        let top = EditorChrome.panelTop
         let w = currentPanelWidth
         return AIAnswerContent(controller: controller, presentation: .sidePanel, maxBodyHeight: .infinity)
             .frame(width: w, height: max(200, size.height - top))
@@ -127,7 +127,7 @@ struct AIAnswerContainer: View {
 
     private func defaultCardOrigin() -> CGPoint {
         let w = cardWidth, margin: CGFloat = 16
-        let top = Theme.Size.topBarHeight + 12
+        let top = EditorChrome.panelTop + 12
         let estimatedH = min(cardMaxHeight, max(cardHeight, 280))
         if let sel = controller.selection, !sel.isFullPage,
            let r = controller.provider?.rectOnScreen(pageID: sel.pageID, region: sel.region) {
@@ -148,7 +148,7 @@ struct AIAnswerContainer: View {
 
     private func clampedCardOrigin(_ p: CGPoint) -> CGPoint {
         let margin: CGFloat = 12
-        let top = Theme.Size.topBarHeight + 4
+        let top = EditorChrome.panelTop + 4
         return CGPoint(x: min(max(margin, p.x), size.width - cardWidth - margin),
                        y: min(max(top, p.y), max(top, size.height - min(cardHeight, cardMaxHeight) - margin)))
     }
@@ -233,6 +233,15 @@ struct AIAnswerContent: View {
             if presentation == .bottomSheet { sheetHandle }
             header
             AIHairline()
+            if status.phase == .thinking {
+                // Before the first token: calm placeholder at the top of the body.
+                AIThinkingRow(compact: presentation == .card)
+                    .padding(.horizontal, presentation == .card ? 18 : 24)
+                    .padding(.top, 16)
+                    .padding(.bottom, presentation == .card ? 8 : 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(.opacity)
+            }
             AIAnswerBody(controller: controller, stream: controller.stream, status: controller.status,
                          compact: presentation == .card, maxBodyHeight: maxBodyHeight)
             statusRows
@@ -273,19 +282,14 @@ struct AIAnswerContent: View {
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             if let t = controller.thread {
-                AIThumbnail(controller: controller, thread: t, side: 34, radius: 6)
+                AIThumbnail(controller: controller, thread: t, side: 38, radius: 6)
             }
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text("AI").aiStamp()
-                    Text(eyebrow)
-                        .font(Theme.Font.eyebrow)
-                        .textCase(.uppercase)
-                        .tracking(0.8)
-                        .foregroundStyle(Theme.Colors.textTertiary)
-                        .lineLimit(1)
+                    AIEyebrow(text: eyebrow)
                 }
                 Text(controller.title)
                     .font(Theme.Font.serifHeadline)
@@ -293,6 +297,8 @@ struct AIAnswerContent: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
+            .layoutPriority(1)
+            Spacer(minLength: 6)
             if let name = AIModelName.display(status.model) {
                 Text(name)
                     .font(Theme.Font.eyebrow)
@@ -303,20 +309,22 @@ struct AIAnswerContent: View {
                     .frame(height: 20)
                     .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .strokeBorder(Theme.Colors.rule, lineWidth: Theme.Line.rule))
+                    .fixedSize()
                     .accessibilityIdentifier("aiModelBadge")
             }
-            Spacer(minLength: 4)
-            headerButton(symbol: modeToggleSymbol, label: modeToggleLabel, id: "aiModeToggle") {
-                controller.toggleAnswerMode()
-            }
-            headerButton(symbol: "xmark", label: AIL.t("Close"), id: "aiCloseButton") {
-                dictation.stop()
-                controller.closeAnswer()
+            HStack(spacing: 0) {
+                headerButton(symbol: modeToggleSymbol, label: modeToggleLabel, id: "aiModeToggle") {
+                    controller.toggleAnswerMode()
+                }
+                headerButton(symbol: "xmark", label: AIL.t("Close"), id: "aiCloseButton") {
+                    dictation.stop()
+                    controller.closeAnswer()
+                }
             }
         }
         .padding(.leading, 16)
-        .padding(.trailing, 8)
-        .frame(height: 58)
+        .padding(.trailing, 6)
+        .frame(height: 62)
         .contentShape(Rectangle())
         .gesture(dragGesture, including: headerDrag == nil ? .subviews : .all)
     }
@@ -350,22 +358,27 @@ struct AIAnswerContent: View {
     @ViewBuilder
     private var statusRows: some View {
         switch status.phase {
-        case .thinking:
-            AIThinkingRow()
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .frame(maxWidth: .infinity, alignment: .leading)
         case .failed(let f):
-            AIFailureView(failure: f, retry: { controller.retry() }, dismiss: { controller.closeAnswer() })
-                .padding(16)
+            AIHairline()
+            AIFailureView(failure: f, hasPartial: !controller.stream.liveText.isEmpty,
+                          retry: { controller.retry() }, dismiss: { controller.closeAnswer() })
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .transition(.opacity)
         default:
             if status.downgraded && status.phase == .done {
-                Label(AIL.t("Today's Opus limit is reached, so Sonnet answered."), systemImage: "info.circle")
-                    .font(Theme.Font.footnote)
-                    .foregroundStyle(Theme.Colors.textSecondary)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.Colors.textTertiary)
+                    Text(AIL.t("Today's Opus limit is reached, so Sonnet answered."))
+                        .font(Theme.Font.footnote)
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -402,11 +415,21 @@ struct AIAnswerContent: View {
                 .padding(.horizontal, -16)
             } else if (status.phase == .thinking || status.phase == .streaming) {
                 Button { controller.cancel() } label: {
-                    Label(AIL.t("Stop"), systemImage: "stop.circle")
-                        .font(Theme.Font.chip)
-                        .foregroundStyle(Theme.Colors.textSecondary)
+                    HStack(spacing: 6) {
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(Theme.Colors.textPrimary)
+                            .frame(width: 9, height: 9)
+                        Text(AIL.t("Stop"))
+                            .font(Theme.Font.chip)
+                            .foregroundStyle(Theme.Colors.textPrimary)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Theme.Colors.rule, lineWidth: Theme.Line.rule))
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AIChipButtonStyle())
                 .accessibilityIdentifier("aiStopButton")
             }
             inputField
@@ -424,12 +447,17 @@ struct AIAnswerContent: View {
                          id: "aiSpeakButton", active: speaker.isSpeaking) {
                 controller.toggleSpeak()
             }
+            // Tap: plain text (Markdown stripped, LaTeX kept readable). Long-press: Markdown.
             circleButton(symbol: copied ? "checkmark" : "doc.on.doc", label: AIL.t("Copy"),
                          id: "aiCopyButton", active: copied) {
-                controller.copyAnswer()
-                withAnimation(Theme.Motion.fade) { copied = true }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                    withAnimation(Theme.Motion.fade) { copied = false }
+                copy(markdown: false)
+            }
+            .contextMenu {
+                Button { copy(markdown: false) } label: {
+                    Label(AIL.t("Copy text"), systemImage: "doc.on.doc")
+                }
+                Button { copy(markdown: true) } label: {
+                    Label(AIL.t("Copy as Markdown + LaTeX"), systemImage: "chevron.left.forwardslash.chevron.right")
                 }
             }
             Spacer(minLength: 8)
@@ -447,6 +475,15 @@ struct AIAnswerContent: View {
                 .buttonStyle(AIChipButtonStyle())
                 .accessibilityIdentifier("aiStrongerButton")
             }
+        }
+    }
+
+    private func copy(markdown: Bool) {
+        controller.copyAnswer(asMarkdown: markdown)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        withAnimation(Theme.Motion.fade) { copied = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            withAnimation(Theme.Motion.fade) { copied = false }
         }
     }
 
@@ -560,34 +597,52 @@ struct AIAnswerBody: View {
 
 // MARK: - Thinking
 
-/// Three solid-accent dots rising in sequence + rotating "Reading… / Thinking… / Writing…". No spinner.
+/// Three 6×6 Cobalt squares rising in sequence + rotating "Reading… / Thinking… / Writing…",
+/// over three faint ruled placeholder lines. No spinner (DESIGN §9).
 struct AIThinkingRow: View {
+    var compact = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let start = Date()
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: false)) { ctx in
-            let t = ctx.date.timeIntervalSince(start)
-            let words = [AIL.t("Reading…"), AIL.t("Thinking…"), AIL.t("Writing…")]
-            let word = words[min(words.count - 1, Int(t / 2.5))]
-            HStack(spacing: 10) {
-                HStack(spacing: 5) {
-                    ForEach(0..<3, id: \.self) { i in
-                        let phase = (t - Double(i) * 0.15) * 2 * .pi / 1.6
-                        let lift = reduceMotion ? 0 : -4 * max(0, sin(phase))
-                        Circle()
-                            .fill(AIStyle.accent)
-                            .frame(width: 8, height: 8)
-                            .opacity(reduceMotion ? 0.6 + 0.4 * (0.5 + 0.5 * sin(phase)) : 0.55 + 0.45 * max(0, sin(phase)))
-                            .offset(y: lift)
+        VStack(alignment: .leading, spacing: 14) {
+            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: false)) { ctx in
+                let t = ctx.date.timeIntervalSince(start)
+                let words = [AIL.t("Reading…"), AIL.t("Thinking…"), AIL.t("Writing…")]
+                let word = words[min(words.count - 1, Int(t / 2.5))]
+                HStack(spacing: 10) {
+                    HStack(spacing: 4) {
+                        ForEach(0..<3, id: \.self) { i in
+                            let phase = (t - Double(i) * 0.15) * 2 * .pi / 1.6
+                            let wave = max(0, sin(phase))
+                            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                .fill(AIStyle.accent)
+                                .frame(width: 6, height: 6)
+                                .opacity(reduceMotion ? 0.6 + 0.4 * (0.5 + 0.5 * sin(phase)) : 0.45 + 0.55 * wave)
+                                .offset(y: reduceMotion ? 0 : -3 * wave)
+                        }
                     }
+                    .frame(height: 12)
+                    Text(word)
+                        .font(Theme.Font.footnote)
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                        .contentTransition(.opacity)
+                        .animation(Theme.Motion.fade, value: word)
                 }
-                Text(word)
-                    .font(Theme.Font.footnote)
-                    .foregroundStyle(Theme.Colors.textSecondary)
-                    .contentTransition(.opacity)
-                    .animation(Theme.Motion.fade, value: word)
             }
+            // Static placeholder lines hint at the answer's shape without animating.
+            VStack(alignment: .leading, spacing: 9) {
+                ForEach(Array((compact ? [0.92, 0.64] : [0.94, 0.82, 0.58]).enumerated()), id: \.offset) { _, f in
+                    GeometryReader { g in
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(Theme.Colors.ruleSoft)
+                            .frame(width: g.size.width * f, height: 8)
+                    }
+                    .frame(height: 8)
+                }
+            }
+            .frame(maxWidth: 560)
+            .accessibilityHidden(true)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(AIL.t("Thinking…"))
@@ -599,75 +654,114 @@ struct AIThinkingRow: View {
 
 struct AIFailureView: View {
     let failure: AIFailure
+    /// Part of the answer streamed before the failure (kept above, dimmed).
+    var hasPartial = false
     let retry: () -> Void
     let dismiss: () -> Void
 
     var body: some View {
         switch failure {
         case .quota(let q):
-            VStack(spacing: 10) {
-                Image(systemName: "hourglass")
-                    .font(.system(size: 28))
-                    .foregroundStyle(Theme.Colors.warning)
-                Text(AIL.t("You've used today's AI questions"))
-                    .font(Theme.Font.headline)
-                    .foregroundStyle(Theme.Colors.textPrimary)
-                    .multilineTextAlignment(.center)
-                Group {
-                    if let q {
-                        Text(AIL.t("\(q.usedTotal) of \(q.limitTotal) used. Your questions reset at midnight."))
-                    } else {
-                        Text(AIL.t("Your questions reset at midnight."))
-                    }
-                }
-                .font(Theme.Font.callout)
-                .foregroundStyle(Theme.Colors.textSecondary)
-                .multilineTextAlignment(.center)
-                Button(action: dismiss) {
-                    Text(AIL.t("OK"))
-                        .font(Theme.Font.subhead)
-                        .foregroundStyle(Theme.Colors.onAccent)
-                        .padding(.horizontal, 24)
-                        .frame(height: 36)
-                        .background(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                            .fill(Theme.Colors.accent))
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("aiQuotaOK")
-            }
-            .frame(maxWidth: .infinity)
-            .accessibilityIdentifier("aiQuotaState")
+            quota(q)
         case .offline:
-            row(symbol: "wifi.slash", tint: Theme.Colors.warning,
-                text: AIL.t("You're offline. Drawing still works — try again when you're back online."),
-                showRetry: true)
+            notice(symbol: "wifi.slash", tint: Theme.Colors.warning,
+                   title: AIL.t("You're offline"),
+                   detail: AIL.t("Drawing still works. Try again when you're back online."),
+                   showRetry: true)
         case .unauthorized, .notConfigured:
-            row(symbol: "exclamationmark.triangle", tint: Theme.Colors.danger,
-                text: AIL.t("AI isn't available in this build."), showRetry: false)
+            notice(symbol: "exclamationmark.triangle", tint: Theme.Colors.danger,
+                   title: AIL.t("AI isn't available in this build."),
+                   detail: nil, showRetry: false)
         case .server:
-            row(symbol: "exclamationmark.triangle", tint: Theme.Colors.danger,
-                text: AIL.t("Something went wrong."), showRetry: true)
+            notice(symbol: "exclamationmark.triangle", tint: Theme.Colors.danger,
+                   title: AIL.t("Something went wrong."),
+                   detail: hasPartial ? AIL.t("The answer stopped early. Your question is saved — try again.")
+                                      : AIL.t("Your question is saved — try again."),
+                   showRetry: true)
         }
     }
 
-    private func row(symbol: String, tint: Color, text: String, showRetry: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: symbol).foregroundStyle(tint)
-            Text(text)
-                .font(Theme.Font.callout)
+    /// Quota: hourglass, serif title, usage bar and reset time, outlined OK (DESIGN §13).
+    private func quota(_ q: AIQuota?) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "hourglass")
+                .font(.system(size: 28, weight: .regular))
+                .foregroundStyle(Theme.Colors.warning)
+            Text(AIL.t("You've used today's AI questions"))
+                .font(Theme.Font.serifHeadline)
                 .foregroundStyle(Theme.Colors.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.center)
+            if let q, q.limitTotal > 0 {
+                VStack(spacing: 6) {
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: 1).fill(Theme.Colors.surfaceSunken)
+                            RoundedRectangle(cornerRadius: 1).fill(Theme.Colors.danger)
+                                .frame(width: g.size.width * min(1, CGFloat(q.usedTotal) / CGFloat(q.limitTotal)))
+                        }
+                    }
+                    .frame(width: 180, height: 4)
+                    Text(AIL.t("\(q.usedTotal) of \(q.limitTotal) used. Your questions reset at midnight."))
+                }
+                .font(Theme.Font.footnote)
+                .foregroundStyle(Theme.Colors.textSecondary)
+                .multilineTextAlignment(.center)
+            } else {
+                Text(AIL.t("Your questions reset at midnight."))
+                    .font(Theme.Font.footnote)
+                    .foregroundStyle(Theme.Colors.textSecondary)
+            }
+            Button(action: dismiss) {
+                AIOutlinedButtonLabel(title: AIL.t("OK"), symbol: nil)
+                    .frame(minWidth: 96)
+            }
+            .buttonStyle(AIChipButtonStyle())
+            .accessibilityIdentifier("aiQuotaOK")
+        }
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("aiQuotaState")
+    }
+
+    /// Error / offline: 3 pt status bar inside the leading edge, icon, title + detail, Retry.
+    private func notice(symbol: String, tint: Color, title: String, detail: String?, showRetry: Bool) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 22)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(Theme.Font.subhead)
+                    .foregroundStyle(Theme.Colors.textPrimary)
+                if let detail {
+                    Text(detail)
+                        .font(Theme.Font.footnote)
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             if showRetry {
                 Button(action: retry) {
-                    Label(AIL.t("Retry"), systemImage: "arrow.clockwise")
-                        .font(Theme.Font.chip)
-                        .foregroundStyle(Theme.Colors.accent)
+                    AIOutlinedButtonLabel(title: AIL.t("Retry"), symbol: "arrow.clockwise")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AIChipButtonStyle())
                 .accessibilityIdentifier("aiRetryButton")
             }
         }
+        .padding(.leading, 15)
+        .padding(.trailing, 10)
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.Colors.surface))
+        .overlay(alignment: .leading) {
+            Rectangle().fill(tint).frame(width: 3).padding(.vertical, 1)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(Theme.Colors.rule, lineWidth: Theme.Line.rule))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("aiErrorState")
     }
 }

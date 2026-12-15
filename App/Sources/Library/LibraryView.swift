@@ -13,7 +13,7 @@ struct LibraryView: View {
 
     @ObservedObject private var store = LibraryStore.shared
 
-    @State private var selection: LibraryFilter? = .all
+    @State private var selection: LibraryFilter = .all
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @AppStorage("librarySidebarOpen") private var sidebarOpen = true
     @State private var searchOpen = false
@@ -44,8 +44,15 @@ struct LibraryView: View {
 
     @AppStorage("libraryCoverStyle") private var coverStyle = "pages"
     @AppStorage("extraFolders") private var extraFoldersRaw = ""
+    @AppStorage("librarySort") private var sortRaw = LibrarySort.recent.rawValue
 
-    private var filter: LibraryFilter { selection ?? .all }
+    @AppStorage(OnboardingView.doneKey) private var onboardingDone = false
+    @State private var showOnboarding = false
+    @State private var pendingStart: OnboardingView.Start?
+
+    private var filter: LibraryFilter { selection }
+    private var sort: LibrarySort { LibrarySort(rawValue: sortRaw) ?? .recent }
+    private var sidebarHidden: Bool { columnVisibility == .detailOnly }
 
     // MARK: Derived data
 
@@ -57,10 +64,14 @@ struct LibraryView: View {
         Array(Set(store.folders + extraFolders)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
+    private var recentNotebooks: [Notebook] {
+        Array(LibrarySort.recent.apply(store.notebooks).prefix(12))
+    }
+
     private var scoped: [Notebook] {
         switch filter {
         case .all: return store.notebooks
-        case .recent: return Array(store.notebooks.prefix(12))
+        case .recent: return recentNotebooks
         case .folder(let name): return store.notebooks.filter { $0.folder == name }
         }
     }
@@ -68,12 +79,30 @@ struct LibraryView: View {
     private var visible: [Notebook] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = q.isEmpty ? scoped : scoped.filter { $0.title.localizedCaseInsensitiveContains(q) }
-        return base.sorted { $0.openedAt > $1.openedAt }
+        // "Recent" is always by last opened; the other scopes follow the chosen sort.
+        return filter == .recent ? LibrarySort.recent.apply(base) : sort.apply(base)
     }
 
     private var currentFolderName: String? {
         if case .folder(let n) = filter { return n }
         return nil
+    }
+
+    private func count(in folder: String) -> Int {
+        store.notebooks.reduce(0) { $0 + ($1.folder == folder ? 1 : 0) }
+    }
+
+    /// The last notebook the user actually opened (not just imported), for the "Continue" card.
+    private var continueNotebook: Notebook? {
+        guard filter == .all, query.isEmpty, !searchOpen, store.notebooks.count >= 2 else { return nil }
+        return LibrarySort.recent.apply(store.notebooks)
+            .first { abs($0.openedAt.timeIntervalSince($0.createdAt)) > 1 }
+    }
+
+    private var shouldShowOnboarding: Bool {
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-onboarding") { return true }
+        return !onboardingDone && !TestMode.isUITest
     }
 
     // MARK: Body
@@ -97,6 +126,11 @@ struct LibraryView: View {
             }
             .onChange(of: portrait) { _, new in isPortrait = new }
         }
+        .task {
+            // Let the first frame settle before presenting the one-time welcome.
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            if shouldShowOnboarding { showOnboarding = true }
+        }
         .fileImporter(isPresented: $showImporter,
                       allowedContentTypes: [.pdf],
                       allowsMultipleSelection: true) { result in
@@ -108,8 +142,18 @@ struct LibraryView: View {
         .onOpenURL { url in
             if url.isFileURL { importURLs([url]) }
         }
-        .fullScreenCover(isPresented: $showSettings) {
+        .fullScreenCover(isPresented: $showSettings, onDismiss: {
+            // "Show welcome again" in Settings clears the flag; present it once Settings is gone.
+            if shouldShowOnboarding { showOnboarding = true }
+        }) {
             SettingsView()
+        }
+        .fullScreenCover(isPresented: $showOnboarding, onDismiss: runPendingStart) {
+            OnboardingView { start in
+                onboardingDone = true
+                pendingStart = start
+                showOnboarding = false
+            }
         }
         .fullScreenCover(item: $styling) { nb in
             ColorIconSheet(notebook: nb) { updated in
@@ -182,44 +226,51 @@ struct LibraryView: View {
     // MARK: Sidebar
 
     private var sidebar: some View {
-        List(selection: $selection) {
-            Section {
-                sidebarRow(.all, title: L("All Notebooks"), symbol: "books.vertical", id: "folder-all")
-                sidebarRow(.recent, title: L("Recent"), symbol: "clock", id: "folder-recent")
-            }
-            Section {
-                ForEach(allFolders, id: \.self) { name in
-                    HStack(spacing: 10) {
-                        RoundedRectangle(cornerRadius: 2, style: .continuous)
-                            .fill(dotColor(for: name)).frame(width: 8, height: 8)
-                        Text(name)
-                            .fontWeight(selection == .folder(name) ? .semibold : .regular)
-                            .foregroundStyle(Theme.Colors.textPrimary)
-                        Spacer()
-                    }
-                    .tag(LibraryFilter.folder(name))
-                    .listRowBackground(rowBackground(selection == .folder(name)))
-                    .accessibilityIdentifier("folder-\(name)")
-                    .contextMenu {
-                        Button(role: .destructive) { deleteFolder(name) } label: {
-                            LLabel("Delete Subject", "trash")
-                        }
-                    }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                sidebarRow(.all, title: L("All Notebooks"), symbol: "books.vertical",
+                           count: store.notebooks.count, id: "folder-all")
+                sidebarRow(.recent, title: L("Recent"), symbol: "clock",
+                           count: recentNotebooks.count, id: "folder-recent")
+
+                VStack(alignment: .leading, spacing: 0) {
+                    Rectangle().fill(Theme.Colors.rule).frame(height: Theme.Line.rule)
+                    Eyebrow("Subjects")
+                        .padding(.top, 14)
+                        .padding(.bottom, 6)
+                        .padding(.horizontal, 10)
                 }
+                .padding(.top, 14)
+                .accessibilityAddTraits(.isHeader)
+
+                ForEach(allFolders, id: \.self) { name in
+                    folderRow(name)
+                }
+
                 Button {
                     pendingMove = nil
                     newFolderName = ""
                     showNewFolder = true
                 } label: {
-                    LLabel("New Subject", "plus")
-                        .foregroundStyle(Theme.Colors.textSecondary)
+                    HStack(spacing: 12) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 14, weight: .medium))
+                            .frame(width: 22)
+                        L("New Subject").font(Theme.Font.callout)
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(Theme.Colors.textSecondary)
+                    .padding(.horizontal, 10)
+                    .frame(height: 40)
                 }
+                .buttonStyle(LibraryRowStyle(selected: false))
+                .hoverEffect(.highlight)
                 .accessibilityIdentifier("newFolderButton")
-            } header: {
-                L("Subjects")
             }
+            .padding(.horizontal, 12)
+            .padding(.top, 6)
+            .padding(.bottom, Theme.Space.xxl)
         }
-        .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
         .background(Theme.Colors.bg)
         .overlay(alignment: .trailing) {
@@ -227,36 +278,83 @@ struct LibraryView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .safeAreaInset(edge: .top, spacing: 0) {
-            Text("FlowPen")
-                .font(Theme.Font.title)
-                .foregroundStyle(Theme.Colors.textPrimary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
-                .padding(.bottom, 6)
-                .background(Theme.Colors.bg)
+            HStack(spacing: 8) {
+                Text("FlowPen")
+                    .font(Theme.Font.title)
+                    .foregroundStyle(Theme.Colors.textPrimary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 14)
+            .padding(.bottom, 12)
+            .background(Theme.Colors.bg)
+            .accessibilityAddTraits(.isHeader)
         }
-        .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 260)
+        .navigationSplitViewColumnWidth(min: 230, ideal: 250, max: 270)
     }
 
-    private func sidebarRow(_ value: LibraryFilter, title: Text, symbol: String, id: String) -> some View {
-        Label(title: { title.fontWeight(selection == value ? .semibold : .regular) },
-              icon: { Image(systemName: symbol) })
+    private func sidebarRow(_ value: LibraryFilter, title: Text, symbol: String,
+                            count: Int, id: String) -> some View {
+        let selected = selection == value
+        return Button {
+            withAnimation(Theme.Motion.snappy) { selection = value }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: symbol)
+                    .font(.system(size: 16, weight: selected ? .semibold : .regular))
+                    .frame(width: 22)
+                title
+                    .font(.system(size: 15, weight: selected ? .semibold : .regular))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                countLabel(count)
+            }
             .foregroundStyle(Theme.Colors.textPrimary)
-            .tag(value)
-            .listRowBackground(rowBackground(selection == value))
-            .accessibilityIdentifier(id)
+            .padding(.horizontal, 10)
+            .frame(height: 40)
+        }
+        .buttonStyle(LibraryRowStyle(selected: selected))
+        .hoverEffect(.highlight)
+        .accessibilityIdentifier(id)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    @ViewBuilder
-    private func rowBackground(_ selected: Bool) -> some View {
-        if selected {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Theme.Colors.accentSoft)
-                .padding(.horizontal, 8)
-        } else {
-            Color.clear
+    private func folderRow(_ name: String) -> some View {
+        let selected = selection == .folder(name)
+        return Button {
+            withAnimation(Theme.Motion.snappy) { selection = .folder(name) }
+        } label: {
+            HStack(spacing: 12) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(dotColor(for: name))
+                    .frame(width: 9, height: 9)
+                    .frame(width: 22)
+                Text(name)
+                    .font(.system(size: 15, weight: selected ? .semibold : .regular))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                countLabel(count(in: name))
+            }
+            .foregroundStyle(Theme.Colors.textPrimary)
+            .padding(.horizontal, 10)
+            .frame(height: 40)
         }
+        .buttonStyle(LibraryRowStyle(selected: selected))
+        .hoverEffect(.highlight)
+        .accessibilityIdentifier("folder-\(name)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .contextMenu {
+            Button(role: .destructive) { deleteFolder(name) } label: {
+                LLabel("Delete Subject", "trash")
+            }
+        }
+    }
+
+    private func countLabel(_ n: Int) -> some View {
+        Text("\(n)")
+            .font(.system(size: 12, weight: .medium, design: .monospaced))
+            .foregroundStyle(Theme.Colors.textTertiary)
+            .monospacedDigit()
     }
 
     private func dotColor(for folder: String) -> Color {
@@ -270,16 +368,22 @@ struct LibraryView: View {
             VStack(alignment: .leading, spacing: 0) {
                 header
                 if searchOpen {
-                    searchField.padding(.top, 16)
+                    searchField.padding(.top, 18)
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 }
-                if columnVisibility == .detailOnly { tabRow.padding(.top, 14) }
-                sectionHeader.padding(.top, columnVisibility == .detailOnly ? 28 : 24)
+                if sidebarHidden { tabRow.padding(.top, 14) }
+                if let nb = continueNotebook {
+                    ContinueCard(notebook: nb) { onOpen(nb) }
+                        .padding(.top, 24)
+                        .transition(.opacity)
+                }
+                sectionHeader.padding(.top, 28)
                 content.padding(.top, 20)
             }
             .padding(.horizontal, Theme.Space.screenMargin)
-            .padding(.bottom, Theme.Space.xxxl)
+            .padding(.bottom, Theme.Space.huge)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(Theme.Colors.bg.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .dropDestination(for: URL.self) { urls, _ in
@@ -292,10 +396,21 @@ struct LibraryView: View {
         }
         .overlay {
             if dropTargeted {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Theme.Colors.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
-                    .padding(Theme.Space.m)
-                    .allowsHitTesting(false)
+                ZStack {
+                    Theme.Colors.bg.opacity(0.6)
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Theme.Colors.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                    VStack(spacing: 8) {
+                        Image(systemName: "arrow.down.doc")
+                            .font(.system(size: 30, weight: .light))
+                        L("Drop PDFs to import")
+                            .font(Theme.Font.serifHeadline)
+                    }
+                    .foregroundStyle(Theme.Colors.textPrimary)
+                }
+                .padding(Theme.Space.m)
+                .allowsHitTesting(false)
+                .transition(.opacity)
             }
         }
     }
@@ -310,43 +425,59 @@ struct LibraryView: View {
                          action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: name)
-                .font(.system(size: 20, weight: .regular))
+                .font(.system(size: 19, weight: .regular))
                 .foregroundStyle(Theme.Colors.textPrimary)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
         .accessibilityIdentifier(id)
         .accessibilityLabel(Text(label, tableName: "Library"))
     }
 
+    /// Sort order + preview style, shared by the nav-row button and the section-header menu.
+    @ViewBuilder
+    private var sortMenuItems: some View {
+        Picker(selection: $sortRaw) {
+            ForEach(LibrarySort.allCases) { s in
+                Label { L(s.title) } icon: { Image(systemName: s.symbol) }
+                    .tag(s.rawValue)
+            }
+        } label: {
+            L("Sort by")
+        }
+        .pickerStyle(.inline)
+        Picker(selection: $coverStyle) {
+            LLabel("Pages", "doc.text").tag("pages")
+            LLabel("Covers", "book.closed").tag("covers")
+        } label: {
+            L("View")
+        }
+        .pickerStyle(.inline)
+    }
+
     private var navRow: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 2) {
             navIcon("sidebar.left", id: "sidebarToggle", label: "Sidebar") {
                 withAnimation(Theme.Motion.smooth) {
-                    columnVisibility = (columnVisibility == .detailOnly) ? .all : .detailOnly
+                    columnVisibility = sidebarHidden ? .all : .detailOnly
                 }
             }
             .padding(.leading, -12)
             Spacer()
+            navIcon(searchOpen ? "xmark" : "magnifyingglass",
+                    id: "searchButton", label: "Search") { toggleSearch() }
             Menu {
-                Section {
-                    Button {} label: { LLabel("Recently opened", "checkmark") }
-                }
-                Picker(selection: $coverStyle) {
-                    LLabel("Pages", "doc.text").tag("pages")
-                    LLabel("Covers", "book.closed").tag("covers")
-                } label: {
-                    L("View")
-                }
-                .pickerStyle(.inline)
+                sortMenuItems
             } label: {
                 Image(systemName: "arrow.up.arrow.down")
-                    .font(.system(size: 20, weight: .regular))
+                    .font(.system(size: 19, weight: .regular))
                     .foregroundStyle(Theme.Colors.textPrimary)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
+            .hoverEffect(.highlight)
             .accessibilityIdentifier("sortButton")
             .accessibilityLabel(Text("Sort", tableName: "Library"))
             navIcon("gearshape", id: "settingsButton", label: "Settings") { showSettings = true }
@@ -356,13 +487,14 @@ struct LibraryView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             navRow
             Text(eyebrowText)
                 .font(Theme.Font.eyebrow)
                 .tracking(0.8)
                 .foregroundStyle(Theme.Colors.textTertiary)
                 .lineLimit(1)
+                .padding(.top, 2)
             HStack(alignment: .lastTextBaseline, spacing: Theme.Space.m) {
                 L("Library")
                     .font(Theme.Font.largeTitle)
@@ -372,19 +504,33 @@ struct LibraryView: View {
                     .minimumScaleFactor(0.6)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: Theme.Space.m)
-                navIcon(searchOpen ? "magnifyingglass.circle.fill" : "magnifyingglass",
-                        id: "searchButton", label: "Search") { toggleSearch() }
-                Menu {
-                    Button { startNewNotebook() } label: { LLabel("New notebook", "square.and.pencil") }
-                        .accessibilityIdentifier("newNotebookItem")
-                    Button { showImporter = true } label: { LLabel("Import PDF", "square.and.arrow.down") }
-                        .accessibilityIdentifier("importPDFItem")
-                } label: {
-                    PrimaryCapsuleLabel(key: "New", systemImage: "plus")
-                }
-                .accessibilityIdentifier("importButton")
+                newMenu
             }
         }
+    }
+
+    private var newMenu: some View {
+        Menu {
+            Button { startNewNotebook() } label: {
+                Label {
+                    L("New notebook")
+                    L("Blank pages for handwriting")
+                } icon: { Image(systemName: "square.and.pencil") }
+            }
+            .accessibilityIdentifier("newNotebookItem")
+            Button { showImporter = true } label: {
+                Label {
+                    L("Import PDF")
+                    L("From Files or iCloud Drive")
+                } icon: { Image(systemName: "square.and.arrow.down") }
+            }
+            .accessibilityIdentifier("importPDFItem")
+        } label: {
+            PrimaryCapsuleLabel(key: "New", systemImage: "plus", showsChevron: true)
+        }
+        .menuOrder(.fixed)
+        .hoverEffect(.lift)
+        .accessibilityIdentifier("importButton")
     }
 
     private var searchField: some View {
@@ -396,6 +542,7 @@ struct LibraryView: View {
             }
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
+            .submitLabel(.search)
             .foregroundStyle(Theme.Colors.textPrimary)
             .focused($searchFocused)
             .accessibilityIdentifier("searchField")
@@ -436,8 +583,10 @@ struct LibraryView: View {
                     Image(systemName: "plus")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(Theme.Colors.textTertiary)
-                        .frame(height: 44)
+                        .frame(width: 32, height: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("chip-new")
                 .accessibilityLabel(Text("New Subject", tableName: "Library"))
             }
@@ -451,7 +600,9 @@ struct LibraryView: View {
 
     private func tab(title: Text, color: Color?, selected: Bool, id: String,
                      action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            withAnimation(Theme.Motion.snappy) { action() }
+        } label: {
             HStack(spacing: 7) {
                 if let color {
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
@@ -491,17 +642,31 @@ struct LibraryView: View {
                     .font(Theme.Font.title)
                     .foregroundStyle(Theme.Colors.textPrimary)
                     .lineLimit(1)
-                Text(String(localized: "\(scoped.count) notebooks", table: "Library"))
+                    .accessibilityAddTraits(.isHeader)
+                Text(String(localized: "\(query.isEmpty ? scoped.count : visible.count) notebooks", table: "Library"))
                     .font(Theme.Font.number)
                     .foregroundStyle(Theme.Colors.textTertiary)
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                HStack(spacing: 4) {
-                    L("Sort:").foregroundStyle(Theme.Colors.textSecondary)
-                    L("Recently opened").fontWeight(.semibold).foregroundStyle(Theme.Colors.textPrimary)
+                if filter != .recent && !scoped.isEmpty {
+                    Menu {
+                        sortMenuItems
+                    } label: {
+                        HStack(spacing: 4) {
+                            L("Sort:").foregroundStyle(Theme.Colors.textSecondary)
+                            L(sort.title).fontWeight(.semibold).foregroundStyle(Theme.Colors.textPrimary)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(Theme.Colors.textSecondary)
+                        }
+                        .font(Theme.Font.footnote)
+                        .lineLimit(1)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .hoverEffect(.highlight)
+                    .accessibilityIdentifier("sortMenuInline")
                 }
-                .font(Theme.Font.footnote)
-                .lineLimit(1)
             }
         }
     }
@@ -514,17 +679,25 @@ struct LibraryView: View {
             if query.isEmpty {
                 VStack(spacing: Theme.Space.s) {
                     Image(systemName: "tray")
-                        .font(.system(size: 34, weight: .light))
+                        .font(.system(size: 30, weight: .light))
                         .foregroundStyle(Theme.Colors.textTertiary)
+                        .padding(.bottom, 4)
                     L("Nothing here yet")
                         .font(Theme.Font.serifHeadline)
                         .foregroundStyle(Theme.Colors.textPrimary)
                     L("Move a notebook here with its long-press menu.")
                         .font(Theme.Font.footnote)
-                        .foregroundStyle(Theme.Colors.textTertiary)
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                        .multilineTextAlignment(.center)
+                    Button { showImporter = true } label: {
+                        SecondaryButtonLabel(key: "Import PDF", systemImage: "square.and.arrow.down")
+                    }
+                    .buttonStyle(TilePressStyle())
+                    .padding(.top, Theme.Space.m)
                 }
+                .padding(.vertical, 56)
                 .frame(maxWidth: .infinity)
-                .padding(.top, 60)
+                .background(dashedFrame)
             } else {
                 ContentUnavailableView.search(text: query)
                     .padding(.top, 20)
@@ -534,8 +707,13 @@ struct LibraryView: View {
         }
     }
 
+    private var dashedFrame: some View {
+        RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
+            .strokeBorder(Theme.Colors.rule, style: StrokeStyle(lineWidth: 1, dash: [6, 5]))
+    }
+
     private var grid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 170, maximum: 220), spacing: Theme.Space.gridGutter)],
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 230), spacing: Theme.Space.gridGutter)],
                   alignment: .leading, spacing: 28) {
             ForEach(visible) { nb in
                 NotebookTile(
@@ -548,7 +726,8 @@ struct LibraryView: View {
                     onMove: { move(nb, to: $0) },
                     onNewFolder: { pendingMove = nb; newFolderName = ""; showNewFolder = true },
                     onExport: { export(nb) },
-                    onDelete: { deleting = nb }
+                    onDelete: { deleting = nb },
+                    showsSubject: currentFolderName == nil
                 )
             }
         }
@@ -559,44 +738,49 @@ struct LibraryView: View {
         VStack(spacing: Theme.Space.xl) {
             ZStack {
                 BookCover(color: .plum, symbol: "function")
-                    .frame(width: 72).rotationEffect(.degrees(-8)).offset(x: -46, y: 4)
+                    .frame(width: 76).rotationEffect(.degrees(-8)).offset(x: -50, y: 6)
                 BookCover(color: .lagoon, symbol: "atom")
-                    .frame(width: 72).rotationEffect(.degrees(8)).offset(x: 46, y: 4)
+                    .frame(width: 76).rotationEffect(.degrees(8)).offset(x: 50, y: 6)
                 BookCover(color: .ink, symbol: "book.closed")
-                    .frame(width: 72).offset(y: -6)
+                    .frame(width: 76).offset(y: -6)
             }
-            .frame(height: 130)
-            .padding(.top, 30)
+            .frame(height: 136)
+            .accessibilityHidden(true)
 
             VStack(spacing: Theme.Space.s) {
                 L("No notebooks yet")
-                    .font(Theme.Font.serifHeadline)
+                    .font(Theme.Font.display)
                     .foregroundStyle(Theme.Colors.textPrimary)
+                    .multilineTextAlignment(.center)
                 L("Import a PDF and start studying with your Pencil.")
                     .font(Theme.Font.callout)
                     .foregroundStyle(Theme.Colors.textSecondary)
                     .multilineTextAlignment(.center)
             }
             HStack(spacing: Theme.Space.m) {
-                Button { startNewNotebook() } label: {
-                    PrimaryCapsuleLabel(key: "New notebook", systemImage: "square.and.pencil")
-                }
-                .buttonStyle(TilePressStyle())
-                .accessibilityIdentifier("emptyNewButton")
                 Button { showImporter = true } label: {
-                    L("Import PDF")
-                        .font(Theme.Font.subhead)
-                        .foregroundStyle(Theme.Colors.textPrimary)
-                        .padding(.horizontal, 16)
-                        .frame(height: 42)
-                        .hairline(radius: Theme.Radius.button)
+                    PrimaryCapsuleLabel(key: "Import PDF", systemImage: "square.and.arrow.down")
                 }
                 .buttonStyle(TilePressStyle())
                 .accessibilityIdentifier("emptyImportButton")
+                Button { startNewNotebook() } label: {
+                    SecondaryButtonLabel(key: "New notebook", systemImage: "square.and.pencil")
+                }
+                .buttonStyle(TilePressStyle())
+                .accessibilityIdentifier("emptyNewButton")
             }
+            HStack(spacing: 10) {
+                Rectangle().fill(Theme.Colors.rule).frame(width: 28, height: 1)
+                Eyebrow("Or drop PDFs anywhere on this page")
+                Rectangle().fill(Theme.Colors.rule).frame(width: 28, height: 1)
+            }
+            .padding(.top, Theme.Space.xs)
         }
-        .frame(maxWidth: 360)
+        .frame(maxWidth: 420)
+        .padding(.vertical, 64)
+        .padding(.horizontal, Theme.Space.xxl)
         .frame(maxWidth: .infinity)
+        .background(dashedFrame)
     }
 
     // MARK: Export overlay
@@ -629,6 +813,15 @@ struct LibraryView: View {
     }
 
     // MARK: Actions
+
+    private func runPendingStart() {
+        guard let start = pendingStart else { return }
+        pendingStart = nil
+        switch start {
+        case .newNotebook: startNewNotebook()
+        case .importPDF: showImporter = true
+        }
+    }
 
     private func importURLs(_ urls: [URL]) {
         let target = currentFolderName

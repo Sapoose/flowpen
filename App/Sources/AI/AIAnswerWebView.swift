@@ -96,7 +96,10 @@ enum AIWebPool {
         if #available(iOS 16.4, *) { web.isInspectable = TestMode.isUITest }
 
         if let folder = Bundle.main.url(forResource: "Web", withExtension: nil) {
-            web.loadFileURL(folder.appendingPathComponent("answer.html"), allowingReadAccessTo: folder)
+            // Read access to the bundle root (not just Web/) so answer.css can load the bundled
+            // Fraunces face at ../Fraunces72ptSoft-SemiBold.ttf. Navigation stays file-only.
+            web.loadFileURL(folder.appendingPathComponent("answer.html"),
+                            allowingReadAccessTo: Bundle.main.resourceURL ?? folder)
         }
         return (web, host)
     }
@@ -223,9 +226,17 @@ struct AIAnswerWebView: UIViewRepresentable {
         }
 
         static var labels: [String: String] {
+            // Labels inside the answer follow the answer language.
             ["newBelow": AIL.t("New"),
-             "graphPending": AIL.t("Drawing graph…"),
-             "graphInvalid": AIL.t("This graph could not be drawn.")]
+             "graphPending": AIL.a("Drawing graph…"),
+             "graphInvalid": AIL.a("This graph could not be drawn."),
+             "graph": AIL.a("Graph"),
+             "youAsked": AIL.a("You asked"),
+             "hint": AIL.a("Hint"),
+             "note": AIL.a("Note"),
+             "warning": AIL.a("Watch out"),
+             // Sets <html lang> so uppercase eyebrows follow Turkish casing (i → İ).
+             "lang": AIL.answerLanguage]
         }
 
         /// Theme.swift tokens resolved for light and dark, as CSS custom properties.
@@ -241,6 +252,10 @@ struct AIAnswerWebView: UIViewRepresentable {
                 ("--surface-sunken", Theme.Colors.surfaceSunken),
                 ("--code-bg", Theme.Colors.surfaceSunken),
                 ("--stroke", Theme.Colors.rule),
+                ("--rule-soft", Theme.Colors.ruleSoft),
+                ("--rule-strong", Theme.Colors.ruleStrong),
+                ("--warning", Theme.Colors.warning),
+                ("--success", Theme.Colors.success),
                 ("--danger", Theme.Colors.danger),
                 ("--series-2", Theme.Colors.textSecondary),
                 ("--series-3", Theme.Colors.success),

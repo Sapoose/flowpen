@@ -3,7 +3,7 @@
  * Swift API (all idempotent, safe to call often):
  *   setThread(turns)          turns = [{role:"user"|"assistant", text:String}] already finished
  *   render(markdown, opts)    live (streaming) answer; opts = {streaming:Bool, dim:Bool}
- *   setLabels({newBelow})     localized UI strings
+ *   setLabels({...})          localized UI strings (newBelow, graph, youAsked, hint, note, warning…)
  *   setCompact(Bool)          16px body (card mode)
  *   scrollToBottom()
  *   setTheme({light:{...}, dark:{...}})  CSS custom properties from Theme.swift
@@ -158,7 +158,8 @@
       var el = graphCache.get(key);
       if (!el || el._w !== width) {
         try {
-          el = FPPlot.buildGraph(JSON.parse(key), width);
+          el = FPPlot.buildGraph(JSON.parse(key), width,
+                                 { compact: document.body.classList.contains("compact"), label: label("graph") });
         } catch (e) {
           el = document.createElement("div");
           el.className = "fp-graph invalid";
@@ -184,13 +185,130 @@
     target.appendChild(c);
   }
 
+  // ---------- Textbook structure: steps, final answer, callouts, framed tables ----------
+  // Labels come from the model's own words ("Final answer", "Cevap", "Hint 1"), so they are
+  // always in the answer language. Runs per block (the streaming tail is one small block).
+  var STEP_RE = /^(?:step|adım|aşama)\s*(\d{1,2})\s*(?:[:.)\-\u2013\u2014]\s*|$)/i;
+  var FINAL_WORDS = "final answer|the answer|correct answer|answer|result|son cevap|nihai cevap|doğru cevap|cevap|sonuç|yanıt";
+  var FINAL_RE = new RegExp("^(" + FINAL_WORDS + ")\\s*[:\uFF1A]\\s*", "i");
+  var FINAL_HEAD_RE = new RegExp("^(" + FINAL_WORDS + ")\\s*[:\uFF1A]?\\s*$", "i");
+  var CALLOUT_RE = /^((?:hint|tip|note|remember|key idea|warning|careful|caution|watch out|common mistake|important|check|ipucu|İpucu|not|hatırla|anahtar fikir|dikkat|uyarı|sık yapılan hata|önemli|kontrol)(?:\s*\d{1,2})?)\s*[:\uFF1A]\s*/i;
+  var ALERT_RE = /^\[!(note|tip|hint|important|warning|caution)\]\s*/i;
+
+  function calloutKind(word) {
+    var w = word.replace(/İ/g, "i").toLowerCase();
+    if (/^(hint|tip|key idea|ipucu|anahtar)/.test(w)) return "hint";
+    if (/^(warning|careful|caution|watch|common|important|dikkat|uyarı|sık|önemli)/.test(w)) return "warn";
+    if (/^(check|kontrol)/.test(w)) return "good";
+    return "note";
+  }
+  function pad2(n) { n = parseInt(n, 10); return (n < 10 ? "0" : "") + n; }
+
+  /** Removes the first `count` characters of text (after leading whitespace) from `node`. */
+  function stripText(node, count) {
+    var walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT, null);
+    var t, lead = true;
+    while (count > 0 && (t = walker.nextNode())) {
+      var v = t.nodeValue;
+      if (lead) { var trimmed = v.replace(/^\s+/, ""); v = trimmed; lead = v.length === 0; }
+      var take = Math.min(count, v.length);
+      t.nodeValue = v.slice(take);
+      count -= take;
+    }
+    // Drop now-empty leading <strong>/<em>.
+    var f = node.firstChild;
+    while (f && f.nodeType === 1 && /^(STRONG|EM|B)$/.test(f.tagName) && !f.textContent.trim()) {
+      var n = f.nextSibling; node.removeChild(f); f = n;
+    }
+    if (f && f.nodeType === 3) f.nodeValue = f.nodeValue.replace(/^\s+/, "");
+  }
+  function startsWithStrong(p) {
+    var f = p.firstChild;
+    while (f && f.nodeType === 3 && !f.nodeValue.trim()) f = f.nextSibling;
+    return !!(f && f.nodeType === 1 && (f.tagName === "STRONG" || f.tagName === "B"));
+  }
+  function moveChildren(from, to) { while (from.firstChild) to.appendChild(from.firstChild); return to; }
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function decorate(root) {
+    var kids = root.children, i, k;
+    for (i = 0; i < kids.length; i++) {
+      var node = kids[i], tag = node.tagName, text, m;
+      if (/^H[1-6]$/.test(tag)) {
+        text = node.textContent.trim();
+        if (FINAL_HEAD_RE.test(text)) {
+          node.className = "final-h";
+          root.classList.add("blk-final-h");
+        } else if ((m = STEP_RE.exec(text))) {
+          stripText(node, m[0].length);
+          node.classList.add("step-h");
+          node.insertBefore(el("span", "step-n", pad2(m[1])), node.firstChild);
+        }
+      } else if (tag === "P" && startsWithStrong(node)) {
+        text = node.textContent.replace(/^\s+/, "");
+        if ((m = FINAL_RE.exec(text))) {
+          stripText(node, m[0].length);
+          var box = el("div", "final");
+          box.appendChild(el("span", "final-k", m[1]));
+          box.appendChild(moveChildren(node, el("div", "final-v")));
+          root.replaceChild(box, node);
+        } else if ((m = STEP_RE.exec(text)) && m[0].length < text.length) {
+          stripText(node, m[0].length);
+          var step = el("div", "step-p");
+          step.appendChild(el("span", "step-n", pad2(m[1])));
+          var body = el("div", "step-body");
+          body.appendChild(moveChildren(node, el("p")));
+          step.appendChild(body);
+          root.replaceChild(step, node);
+        } else if ((m = CALLOUT_RE.exec(text))) {
+          stripText(node, m[0].length);
+          var c = el("aside", "callout " + calloutKind(m[1]));
+          c.appendChild(el("span", "callout-k", m[1]));
+          c.appendChild(moveChildren(node, el("p")));
+          root.replaceChild(c, node);
+        }
+      } else if (tag === "BLOCKQUOTE") {
+        var first = node.firstElementChild, kind = "note", word = null;
+        if (first && first.tagName === "P") {
+          text = first.textContent.replace(/^\s+/, "");
+          if ((m = ALERT_RE.exec(text))) {
+            stripText(first, m[0].length);
+            kind = calloutKind(m[1] === "caution" ? "warning" : m[1]);
+            word = label(kind === "hint" ? "hint" : kind === "warn" ? "warning" : "note");
+          } else if (startsWithStrong(first) && (m = CALLOUT_RE.exec(text))) {
+            stripText(first, m[0].length);
+            kind = calloutKind(m[1]); word = m[1];
+          }
+        }
+        if (word) {
+          var aside = el("aside", "callout " + kind);
+          aside.appendChild(el("span", "callout-k", word));
+          var cb = moveChildren(node, el("div", "callout-body"));
+          aside.appendChild(cb);
+          root.replaceChild(aside, node);
+        }
+      } else if (tag === "TABLE") {
+        var wrap = el("div", "table-wrap");
+        root.replaceChild(wrap, node);
+        wrap.appendChild(node);
+      }
+    }
+  }
+
   function enhance(root) {
     numberLists(root);
+    decorate(root);
     mountGraphs(root);
   }
 
   // ---------- Labels ----------
-  var labels = { newBelow: "New", graphPending: "Drawing graph…", graphInvalid: "This graph could not be drawn." };
+  var labels = { newBelow: "New", graphPending: "Drawing graph…", graphInvalid: "This graph could not be drawn.",
+                 graph: "Graph", youAsked: "You asked", hint: "Hint", note: "Note", warning: "Watch out" };
   function label(k) { return labels[k] || k; }
 
   // ---------- Scroll pinning ----------
@@ -312,6 +430,7 @@
         if (t.text) {
           var q = document.createElement("div");
           q.className = "question";
+          q.setAttribute("data-label", label("youAsked"));
           q.textContent = t.text;
           root.appendChild(q);
         }
@@ -354,6 +473,7 @@
       if (p.question) {
         var q = document.createElement("div");
         q.className = "question";
+        q.setAttribute("data-label", label("youAsked"));
         q.textContent = p.question;
         live.appendChild(q);
       }
@@ -373,6 +493,8 @@
   window.setLabels = function (l) {
     for (var k in l) if (Object.prototype.hasOwnProperty.call(l, k)) labels[k] = l[k];
     document.getElementById("newLabel").textContent = label("newBelow");
+    if (l.lang && /^[a-z]{2}$/.test(l.lang)) document.documentElement.lang = l.lang;
+    rerenderAll();
   };
   /**
    * Theme tokens from Swift (Theme.swift resolved for light and dark):
@@ -434,6 +556,8 @@
       var onChange = function () { rerenderAll(); };
       if (mq.addEventListener) mq.addEventListener("change", onChange); else if (mq.addListener) mq.addListener(onChange);
     }
+    // Warm the heading face so the first answer title doesn't swap fonts mid-stream.
+    if (document.fonts && document.fonts.load) document.fonts.load('600 18px "FPFraunces"').catch(function () {});
     post({ type: "ready" });
   });
 

@@ -12,6 +12,7 @@ enum UITestSeeding {
             try? fm.removeItem(at: base.appendingPathComponent("Notebooks", isDirectory: true))
         }
         UserDefaults.standard.removeObject(forKey: "extraFolders")
+        UserDefaults.standard.removeObject(forKey: "librarySort")
 
         let store = LibraryStore.shared
         guard store.notebooks.isEmpty else { return }
