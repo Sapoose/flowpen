@@ -72,8 +72,8 @@ final class EditorToolState: ObservableObject {
 
     init() {
         let d = UserDefaults.standard
-        penColorIndex = d.object(forKey: "editor.penColor") as? Int ?? 0
-        if penColorIndex >= Theme.Ink.pens.count || penColorIndex < -1 { penColorIndex = 0 }
+        let storedColor = d.object(forKey: "editor.penColor") as? Int ?? 0
+        penColorIndex = (storedColor >= Theme.Ink.pens.count || storedColor < -1) ? 0 : storedColor
         penCustomRGBA = (d.object(forKey: "editor.penCustom") as? Int).map { UInt32(truncatingIfNeeded: $0) } ?? 0x1F3478FF
         if let w5 = d.object(forKey: "editor.penWidth5") as? Int {
             penWidthIndex = Self.clamp(w5, Self.inkPenWidths.count)
