@@ -4,8 +4,16 @@ import Foundation
 
 /// Drawing tool of a stroke.
 public enum InkTool: UInt8, Codable, CaseIterable, Sendable {
+    /// Fountain pen: pressure-sensitive width (the original FlowPen pen).
     case pen = 0
     case highlighter = 1
+    /// Ballpoint: near-constant width (formulas, diagrams).
+    case ballpoint = 2
+    /// Pencil: light pressure response, rendered slightly translucent (sketching).
+    case pencil = 3
+
+    /// True for the ink tools that draw on top (everything except the highlighter).
+    public var isInk: Bool { self != .highlighter }
 }
 
 /// Colour packed as 0xRRGGBBAA.
@@ -69,7 +77,7 @@ public struct InkStroke: Equatable, Identifiable, Sendable {
 
     /// Recommended outline options for this stroke's tool and width (`last: true`, finished stroke).
     public func strokeOptions() -> InkStrokeOptions {
-        var o = tool == .pen ? InkStrokeOptions.pen(width: width) : InkStrokeOptions.highlighter(width: width)
+        var o = InkStrokeOptions.forTool(tool, width: width)
         o.last = true
         return o
     }

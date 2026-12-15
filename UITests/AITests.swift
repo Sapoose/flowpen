@@ -1,6 +1,6 @@
 import XCTest
 
-/// AI module UI flow. Makes exactly 2 live AI calls (Summarize + one follow-up), forced to Haiku.
+/// AI module UI flow. Makes 3 live AI calls (reading pre-pass + Summarize + one follow-up), forced to Haiku.
 final class AITests: XCTestCase {
     private var app: XCUIApplication!
 
@@ -64,7 +64,15 @@ final class AITests: XCTestCase {
         XCTAssertTrue(element("aiChip-solve").exists)
         XCTAssertTrue(element("aiChip-hint").exists && element("aiChip-check").exists, "secondary actions missing")
         XCTAssertTrue(element("aiAskField").exists, "Ask field missing")
-        sleep(1) // let the staggered spring-in settle
+        XCTAssertTrue(element("aiTryFirstToggle").exists, "Try-first toggle missing")
+        // "I read…" pre-pass (live call #1, Haiku, free of quota). Soft: never block the flow on it.
+        if !element("aiReadingRow").waitForExistence(timeout: 12) {
+            let note = XCTAttachment(string: "Reading pre-pass did not arrive within 12 s.")
+            note.name = "30a-no-reading"
+            note.lifetime = .keepAlways
+            add(note)
+        }
+        sleep(1) // let the staggered spring-in / re-ranking settle
         shot("30-chips")
 
         // 2. Summarize → streamed answer (live call #1).

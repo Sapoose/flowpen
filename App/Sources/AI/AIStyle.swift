@@ -39,6 +39,8 @@ struct AIThumbnail: View {
     let thread: AIThread
     let side: CGFloat
     let radius: CGFloat
+    /// Changes when the crop becomes available, so a blank thumbnail retries.
+    var version: Int = 0
     @State private var image: UIImage?
 
     var body: some View {
@@ -60,7 +62,9 @@ struct AIThumbnail: View {
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
             .strokeBorder(Theme.Colors.rule, lineWidth: AIStyle.hairline))
-        .task(id: thread.id) { image = await controller.thumbnail(for: thread) }
+        .task(id: "\(thread.id.uuidString)-\(version)") {
+            if image == nil { image = await controller.thumbnail(for: thread) }
+        }
         .accessibilityHidden(true)
     }
 }

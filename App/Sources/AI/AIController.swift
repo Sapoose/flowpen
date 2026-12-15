@@ -76,6 +76,16 @@ final class AIAnswerStatus: ObservableObject {
     @Published fileprivate(set) var downgraded = false
     /// Bumped when an attachment thumbnail finished loading (re-renders the answer body only).
     @Published fileprivate(set) var attachmentsVersion = 0
+    /// Real progress before the first token.
+    @Published fileprivate(set) var stage: AIStage = .preparing
+    /// Bumped when the open thread's crop JPEG becomes available (header thumbnail).
+    @Published fileprivate(set) var imagesVersion = 0
+    /// One-shot command for the answer web view.
+    @Published fileprivate(set) var jsCommand: AIJSCommand?
+    /// Request to open the reply canvas (from "I'll write it" on a guided step).
+    @Published fileprivate(set) var drawRequest: AIDrawRequest?
+    /// Second opinion: which variant of the latest answer is shown (0 = first, 1 = second).
+    @Published var variant = 1
 }
 
 /// Central state of the AI layer for one open notebook. Created by the editor, which sets `provider`.
@@ -115,6 +125,18 @@ final class AIController: ObservableObject, AISelectionHandling {
     @Published private(set) var pendingQuote: String?
     /// Bumped to ask the follow-up field to take focus.
     @Published private(set) var focusFollowupTick = 0
+    /// What the pre-pass read in the current selection (nil until it arrives / offline).
+    @Published private(set) var reading: AIReading?
+    /// The student's correction of `reading` ("Fix").
+    @Published private(set) var readingOverride: String?
+    /// Status pins for the open line-by-line check.
+    @Published private(set) var checkPins: [AICheckPin] = []
+    /// Questions asked offline, waiting for the connection.
+    @Published private(set) var queuedCount = 0
+    /// "Try first": steps reveal one at a time, final answer hidden until asked.
+    @Published var tryFirst: Bool = UserDefaults.standard.bool(forKey: "aiTryFirst") {
+        didSet { UserDefaults.standard.set(tryFirst, forKey: "aiTryFirst") }
+    }
 
     let speaker = AISpeaker()
     let stream = AIStreamState()
@@ -149,6 +171,17 @@ final class AIController: ObservableObject, AISelectionHandling {
     private var pendingTier: String?
     private var thumbCache = NSCache<NSString, UIImage>()
     private let monitor = NWPathMonitor()
+    /// Request options for the stream in flight.
+    private var pendingGuided = false
+    private var pendingCheck = false
+    private var pendingSecond = false
+    /// Resume after a dropped stream: the partial text the continuation is appended to.
+    private var pendingResumePrefix: String?
+    /// Images rendered at selection time (reused by the first request on that selection).
+    private var prefetched: (selection: AISelection, images: AIImages)?
+    private var readingTask: Task<Void, Never>?
+    private var queueTask: Task<Void, Never>?
+    private var jsCounter = 0
 
     init() {
         if TestMode.isUITest {
@@ -159,7 +192,12 @@ final class AIController: ObservableObject, AISelectionHandling {
             UserDefaults.standard.removeObject(forKey: "aiSheetExpanded")
         }
         answerMode = AppSettings.shared.answerMode
-        monitor.pathUpdateHandler = Self.pathHandler { [weak self] offline in self?.isOffline = offline }
+        monitor.pathUpdateHandler = Self.pathHandler { [weak self] offline in
+            guard let self else { return }
+            let wasOffline = self.isOffline
+            self.isOffline = offline
+            if wasOffline && !offline { self.sendQueued() }
+        }
         monitor.start(queue: DispatchQueue(label: "flowpen.ai.path"))
     }
 
@@ -189,6 +227,7 @@ final class AIController: ObservableObject, AISelectionHandling {
         selection = AISelection(pageID: pageID, region: region, isFullPage: false,
                                 outline: AISelection.points(from: outline))
         showChips()
+        prepareSelection()
     }
 
     func didRequestFullPage(pageID: UUID) {
@@ -197,6 +236,63 @@ final class AIController: ObservableObject, AISelectionHandling {
         selection = AISelection(pageID: pageID, region: CGRect(origin: .zero, size: size), isFullPage: true)
         UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.7)
         showChips()
+        prepareSelection()
+    }
+
+    // MARK: Selection pre-pass ("I read…" + context-ranked actions)
+
+    /// Renders the selection images right away (the answer starts faster) and asks the cheap
+    /// reading pre-pass what the selection contains. Never blocks the tray.
+    private func prepareSelection() {
+        readingTask?.cancel()
+        reading = nil
+        readingOverride = nil
+        prefetched = nil
+        let storedTryFirst = UserDefaults.standard.bool(forKey: "aiTryFirst")
+        if storedTryFirst != tryFirst { tryFirst = storedTryFirst }
+        guard let sel = selection else { return }
+        Task { [weak self] in await self?.refreshQuota() }
+        readingTask = Task { [weak self, weak provider] in
+            let imgs = await AIRequestBuilder.makeImages(provider: provider, pageID: sel.pageID,
+                                                         region: sel.region, isFullPage: sel.isFullPage,
+                                                         outline: sel.outline)
+            guard let self, !Task.isCancelled, let imgs, self.selection == sel else { return }
+            self.prefetched = (sel, imgs)
+            guard !self.isOffline else { return }
+            let pageText = provider?.pageText(sel.pageID)
+            let text = "Read the selection (image 1). Do not solve it." +
+                (pageText.map { "\nExtracted page text (may be imperfect):\n" + String($0.prefix(1500)) } ?? "")
+            let messages: [[String: Any]] = [["role": "user", "content": [
+                AIRequestBuilder.imageBlock(imgs.crop), ["type": "text", "text": text]]]]
+            var body = AIRequestBuilder.body(mode: "read", tier: "haiku", pageInfo: self.pageInfoText(sel.pageID),
+                                             messages: messages)
+            body["followups"] = false
+            var raw = ""
+            do {
+                for try await event in AIClient.shared.ask(body: body) {
+                    if Task.isCancelled { return }
+                    if case .text(let t) = event { raw += t }
+                }
+            } catch { return }
+            guard !Task.isCancelled, self.selection == sel, let r = AIReading.parse(raw) else { return }
+            withAnimation(Theme.Motion.snappy) { self.reading = r }
+        }
+    }
+
+    /// "Fix": the student's own reading of the selection, sent with the question.
+    func setReadingOverride(_ text: String) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        readingOverride = t.isEmpty ? nil : t
+    }
+
+    var rankedActions: (main: [AIQuickAction], rest: [AIQuickAction]) {
+        AIActionRanking.ordered(for: reading, isFullPage: selection?.isFullPage ?? false)
+    }
+
+    /// Requests left today (nil until known).
+    var remainingQuestions: Int? {
+        if let q = quota, q.limitTotal > 0 { return max(0, q.limitTotal - q.usedTotal) }
+        return remaining
     }
 
     func threads(on pageID: UUID) -> [AIThread] {
@@ -214,7 +310,10 @@ final class AIController: ObservableObject, AISelectionHandling {
         model = t.messages.last(where: { $0.role == .assistant })?.model
         downgraded = false
         liveText = ""
-        phase = t.messages.last?.role == .assistant ? .done : .idle
+        phase = t.messages.last?.role == .assistant ? .done : (t.queued == true ? .failed(.offline) : .idle)
+        status.variant = 1
+        updateCheckPins()
+        status.imagesVersion += 1
         withAnimation(Theme.Motion.smooth) { answerVisible = true }
     }
 
@@ -236,6 +335,7 @@ final class AIController: ObservableObject, AISelectionHandling {
     /// Starts a new thread on the current selection.
     func run(_ action: AIQuickAction, question: String? = nil, tier: String? = nil) {
         guard let sel = selection, let provider else { return }
+        readingTask?.cancel()
         cancelStream()
         speaker.stop()
         withAnimation(.easeOut(duration: 0.15)) { chipsVisible = false }
@@ -245,6 +345,9 @@ final class AIController: ObservableObject, AISelectionHandling {
         let q = question?.trimmingCharacters(in: .whitespacesAndNewlines)
         let userText = (action == .custom && !(q ?? "").isEmpty) ? q! : action.label
         t.messages.append(AIMessage(role: .user, text: userText, mode: action.rawValue))
+        checkPins = []
+        status.variant = 1
+        status.stage = .preparing
         thread = t
         liveText = ""
         model = nil
@@ -255,24 +358,40 @@ final class AIController: ObservableObject, AISelectionHandling {
         let threadID = t.id
         let pageText = provider.pageText(sel.pageID)
         let pageNumber = provider.pageNumber(of: sel.pageID)
-        let firstText = AIRequestBuilder.firstTurnText(action: action, pageNumber: pageNumber,
+        var firstText = AIRequestBuilder.firstTurnText(action: action, pageNumber: pageNumber,
                                                        isFullPage: sel.isFullPage, pageText: pageText,
                                                        question: action == .custom ? q : (q?.isEmpty == false ? q : nil))
+        if let fix = readingOverride {
+            firstText += "\nThe student says the selection reads: \(fix) (trust this over your own reading)."
+        }
         firstTexts[threadID] = firstText
         pendingMode = action.rawValue
         pendingTier = tier ?? defaultTier
+        pendingGuided = tryFirst && [.solve, .method, .custom].contains(action)
+        pendingCheck = action == .check
+        pendingSecond = false
+        pendingResumePrefix = nil
+        let ready = prefetched?.selection == sel ? prefetched?.images : nil
 
         // Keep only the open thread's images in memory.
         images = images.filter { $0.key == threadID }
         streamTask = Task { [weak self, weak provider] in
             // `provider` is only borrowed for the duration of the render call.
-            let imgs = await AIRequestBuilder.makeImages(provider: provider, pageID: sel.pageID,
+            var imgs = ready
+            if imgs == nil {
+                imgs = await AIRequestBuilder.makeImages(provider: provider, pageID: sel.pageID,
                                                          region: sel.region, isFullPage: sel.isFullPage,
                                                          outline: sel.outline)
+            }
             guard !Task.isCancelled, let self else { return }
             guard let imgs else { self.fail(.server); return }
             self.images[threadID] = imgs
             self.storeImages(imgs, for: threadID)
+            self.status.imagesVersion += 1
+            if self.isOffline {
+                self.enqueueOffline()
+                return
+            }
             await self.stream()
         }
     }
@@ -290,6 +409,11 @@ final class AIController: ObservableObject, AISelectionHandling {
         phase = .thinking
         pendingMode = "followup"
         pendingTier = defaultTier
+        pendingGuided = false
+        pendingCheck = false
+        pendingSecond = false
+        pendingResumePrefix = nil
+        status.stage = .sending
         startStream()
     }
 
@@ -327,7 +451,7 @@ final class AIController: ObservableObject, AISelectionHandling {
     // MARK: Handwritten reply
 
     /// Sends a drawn reply (JPEG, white background) plus optional typed text as a follow-up turn.
-    func sendDrawing(jpeg: Data, thumbnail: String?, text: String) {
+    func sendDrawing(jpeg: Data, thumbnail: String?, text: String, context: String? = nil) {
         guard var t = thread, !isStreaming else { return }
         speaker.stop()
         if case .failed = phase, t.messages.last?.role == .user { t.messages.removeLast() }
@@ -339,7 +463,11 @@ final class AIController: ObservableObject, AISelectionHandling {
         t.attachments = map
         attachmentData[msg.id] = jpeg
         if let thumbnail { attachmentThumbs[msg.id] = thumbnail }
-        let prompt = AIL.answerLanguage == "tr" ? "İşte el yazısı cevabım/sorum." : "Here is my handwritten reply/question."
+        var prompt = AIL.answerLanguage == "tr" ? "İşte el yazısı cevabım/sorum." : "Here is my handwritten reply/question."
+        if let c = context?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty {
+            // "Send and check": the drawing answers a specific guided step.
+            prompt = "Here is my handwritten work for this step: \"\(c.prefix(300))\". Check whether it is correct; if not, say where it goes wrong, briefly. Then tell me what the next step is, without solving it for me."
+        }
         followupPrompts[msg.id] = typed.isEmpty ? prompt : prompt + "\n\n" + typed
         if let folder = aiFolder { Self.writeData(jpeg, to: folder.appendingPathComponent(file), folder: folder) }
         t.messages.append(msg)
@@ -348,6 +476,11 @@ final class AIController: ObservableObject, AISelectionHandling {
         phase = .thinking
         pendingMode = "followup"
         pendingTier = defaultTier
+        pendingGuided = false
+        pendingCheck = false
+        pendingSecond = false
+        pendingResumePrefix = nil
+        status.stage = .sending
         startStream()
     }
 
@@ -395,17 +528,59 @@ final class AIController: ObservableObject, AISelectionHandling {
         return out
     }
 
-    /// Re-answers the last question with Opus.
+    /// The other model for a second opinion (Sonnet ↔ Opus).
+    var secondOpinionTier: String {
+        let last = thread?.messages.last(where: { $0.role == .assistant })?.model
+        return last == "opus" ? "sonnet" : "opus"
+    }
+
+    /// Whether the latest answer already has a second opinion.
+    var hasSecondOpinion: Bool {
+        guard let m = thread?.messages.last else { return false }
+        return m.role == .assistant && AIAnswerFlags.has(AIAnswerFlags.second, m.mode)
+    }
+
+    /// Second opinion ("Stronger solve"): asks the other model the same question and KEEPS the
+    /// first answer, so both can be compared side by side.
     func strongerSolve() {
-        guard var t = thread, !isStreaming else { return }
-        if t.messages.last?.role == .assistant { t.messages.removeLast() }
-        guard let lastUser = t.messages.last, lastUser.role == .user else { return }
+        guard let t = thread, !isStreaming, !hasSecondOpinion,
+              t.messages.last?.role == .assistant,
+              let lastUser = t.messages.last(where: { $0.role == .user }) else { return }
         speaker.stop()
-        thread = t
         liveText = ""
         phase = .thinking
+        status.stage = .sending
         pendingMode = lastUser.mode == "followup" ? "followup" : (lastUser.mode ?? "solve")
-        pendingTier = TestMode.forcedTier ?? "opus"
+        pendingTier = TestMode.forcedTier ?? secondOpinionTier
+        pendingGuided = AIAnswerFlags.has(AIAnswerFlags.guided, t.messages.last?.mode)
+        pendingCheck = lastUser.mode == AIQuickAction.check.rawValue
+        pendingSecond = true
+        pendingResumePrefix = nil
+        startStream()
+    }
+
+    /// The first and second answers of the latest question, when a second opinion exists.
+    var opinionPair: (first: AIMessage, second: AIMessage)? {
+        guard let t = thread, t.messages.count >= 2 else { return nil }
+        let a = t.messages[t.messages.count - 2], b = t.messages[t.messages.count - 1]
+        guard a.role == .assistant, b.role == .assistant, AIAnswerFlags.has(AIAnswerFlags.second, b.mode) else { return nil }
+        return (a, b)
+    }
+
+    /// Resume a dropped stream: keeps the partial text and asks the model to continue from there.
+    /// The worker does not count it against the daily questions.
+    var canResume: Bool {
+        if case .failed(let f) = phase, f == .server || f == .offline {
+            return !liveText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return false
+    }
+
+    func resume() {
+        guard canResume, thread != nil else { return }
+        pendingResumePrefix = liveText
+        phase = .streaming
+        status.stage = .sending
         startStream()
     }
 
@@ -419,6 +594,8 @@ final class AIController: ObservableObject, AISelectionHandling {
         }
         liveText = ""
         phase = .thinking
+        status.stage = .sending
+        pendingResumePrefix = nil
         startStream()
     }
 
@@ -436,6 +613,7 @@ final class AIController: ObservableObject, AISelectionHandling {
         withAnimation(Theme.Motion.smooth) { answerVisible = false }
         selection = nil
         phase = .idle
+        checkPins = []
     }
 
     func toggleAnswerMode() {
@@ -504,6 +682,10 @@ final class AIController: ObservableObject, AISelectionHandling {
     /// Title for the answer header (chip name or the custom question).
     var title: String {
         guard let first = thread?.messages.first else { return "" }
+        // A line-by-line check leads with its verdict ("Almost — one step missing").
+        if first.mode == AIQuickAction.check.rawValue,
+           let answer = thread?.messages.first(where: { $0.role == .assistant }),
+           let check = AICheckResult.parse(answer.text), !check.summary.isEmpty { return check.summary }
         if let a = AIQuickAction.from(first.mode), a != .custom { return a.label }
         return first.text
     }
@@ -583,6 +765,7 @@ final class AIController: ObservableObject, AISelectionHandling {
     private func stream() async {
         guard let t = thread, !Task.isCancelled else { return }
         if isOffline {
+            if t.messages.count == 1 && pendingResumePrefix == nil { enqueueOffline(); return }
             fail(.offline); return
         }
         guard let imgs = await loadImages(for: t) else {
@@ -600,20 +783,33 @@ final class AIController: ObservableObject, AISelectionHandling {
         for i in sendThread.messages.indices {
             if let p = followupPrompts[sendThread.messages[i].id] { sendThread.messages[i].text = p }
         }
+        // Second opinion: ask the same question again without the first answer.
+        if pendingSecond, sendThread.messages.last?.role == .assistant { sendThread.messages.removeLast() }
         let firstText = firstTexts[t.id] ?? fallbackFirstText(for: t)
         let drawings = await loadAttachments(for: t)
         guard !Task.isCancelled else { return }
-        let messages = AIRequestBuilder.messages(for: sendThread, images: imgs, firstText: firstText,
+        var messages = AIRequestBuilder.messages(for: sendThread, images: imgs, firstText: firstText,
                                                  attachments: drawings)
-        let body = AIRequestBuilder.body(mode: pendingMode, tier: pendingTier, pageInfo: pageInfo(for: t),
+        let resumePrefix = pendingResumePrefix
+        if let prefix = resumePrefix {
+            messages.append(["role": "assistant", "content": prefix.trimmingCharacters(in: .whitespacesAndNewlines)])
+            messages.append(["role": "user", "content":
+                "Your answer was cut off. Continue exactly where you stopped, without repeating anything you already wrote."])
+        }
+        var body = AIRequestBuilder.body(mode: pendingMode, tier: pendingTier, pageInfo: pageInfo(for: t),
                                          messages: messages)
-        buffer = ""
+        if pendingGuided { body["guided"] = true }
+        if pendingCheck { body["check"] = true }
+        if resumePrefix != nil { body["resume"] = true }
+        buffer = resumePrefix.map { $0.hasSuffix(" ") || $0.hasSuffix("\n") ? $0 : $0 + " " } ?? ""
+        if resumePrefix == nil { status.stage = .sending }
         var stopReason: String?
         do {
             for try await event in AIClient.shared.ask(body: body) {
                 if Task.isCancelled { return }
                 switch event {
                 case let .meta(m, d, r):
+                    if status.stage.rawValue < AIStage.reading.rawValue { status.stage = .reading }
                     model = m
                     downgraded = d
                     remaining = r
@@ -624,6 +820,7 @@ final class AIController: ObservableObject, AISelectionHandling {
                     }
                 case .text(let s):
                     buffer += s
+                    if status.stage != .writing { status.stage = .writing }
                     scheduleFlush()
                 case .stop(let r):
                     stopReason = r
@@ -681,8 +878,13 @@ final class AIController: ObservableObject, AISelectionHandling {
         let (clean, suggestions) = AIAnswerText.extractFollowups(text)
         text = clean
         t.followups = suggestions.isEmpty ? nil : suggestions
-        t.messages.append(AIMessage(role: .assistant, text: text, mode: nil, model: model))
+        let flags = AIAnswerFlags.make(guided: pendingGuided, second: pendingSecond)
+        t.messages.append(AIMessage(role: .assistant, text: text, mode: flags, model: model))
+        pendingResumePrefix = nil
+        pendingSecond = false
+        status.variant = 1
         thread = t
+        updateCheckPins()
         liveText = ""
         buffer = ""
         phase = .done
@@ -697,6 +899,7 @@ final class AIController: ObservableObject, AISelectionHandling {
         flushTask?.cancel()
         flushTask = nil
         liveText = buffer
+        pendingResumePrefix = nil
         phase = .failed(f)
         if f == .offline { offlineNudge += 1 }
         warn()
@@ -706,12 +909,245 @@ final class AIController: ObservableObject, AISelectionHandling {
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
     }
 
-    private func pageInfo(for t: AIThread) -> String {
+    private func pageInfo(for t: AIThread) -> String { pageInfoText(t.pageID) }
+
+    private func pageInfoText(_ pageID: UUID) -> String {
         var info = provider?.documentInfo ?? ""
-        if let n = provider?.pageNumber(of: t.pageID) {
+        if let n = provider?.pageNumber(of: pageID) {
             info += info.isEmpty ? "Page \(n)" : " — page \(n)"
         }
         return info
+    }
+
+    // MARK: Answer surface helpers
+
+    /// The answer in flight is a guided ("Try first") answer.
+    var isGuidedInFlight: Bool { pendingGuided }
+
+    private var cropWebCache: [UUID: (String, CGFloat)] = [:]
+    private var cropWebLoading: Set<UUID> = []
+
+    /// A ~900 px data URL of the selection crop for the renderer (check-line ink snippets).
+    func cropForWeb(_ t: AIThread) -> (url: String, aspect: CGFloat)? {
+        if let c = cropWebCache[t.id] { return (c.0, c.1) }
+        guard !cropWebLoading.contains(t.id) else { return nil }
+        let data = images[t.id]?.crop
+        let url = t.cropFile.flatMap { name in aiFolder?.appendingPathComponent(name) }
+        guard data != nil || url != nil else { return nil }
+        cropWebLoading.insert(t.id)
+        let id = t.id
+        Task { [weak self] in
+            let out = await Task.detached(priority: .utility) { () -> (String, CGFloat)? in
+                guard let bytes = data ?? url.flatMap({ try? Data(contentsOf: $0) }),
+                      let img = UIImage(data: bytes), img.size.width > 0 else { return nil }
+                let k = min(1, 900 / max(img.size.width, img.size.height))
+                let size = CGSize(width: max(1, img.size.width * k), height: max(1, img.size.height * k))
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                format.opaque = true
+                let small = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                    img.draw(in: CGRect(origin: .zero, size: size))
+                }
+                guard let jpeg = small.jpegData(compressionQuality: 0.7) else { return nil }
+                return ("data:image/jpeg;base64," + jpeg.base64EncodedString(), img.size.height / img.size.width)
+            }.value
+            guard let self else { return }
+            self.cropWebLoading.remove(id)
+            if let out { self.cropWebCache = [id: out]; self.status.imagesVersion += 1 }
+        }
+        return nil
+    }
+
+    /// "Note on page" from the action row: the final answer if marked, else the opening of the answer.
+    func addAnswerNote() {
+        guard let t = thread, let a = t.messages.last(where: { $0.role == .assistant }) else { return }
+        let text = a.text
+        let finalRE = "(?im)^\\s*\\*\\*(final answer|the answer|answer|result|son cevap|nihai cevap|cevap|sonuç|yanıt)\\s*:?\\*\\*\\s*:?(.*)$"
+        if let r = text.range(of: finalRE, options: .regularExpression) {
+            addNote(title: AIL.a("Final answer"), markdown: String(text[r]))
+        } else {
+            let body = AIAnswerText.plain(text)
+            addNote(title: title, markdown: String(body.prefix(400)))
+        }
+    }
+
+    /// Compares the final answers of a second opinion: true same, false different, nil unknown.
+    func opinionsAgree() -> Bool? {
+        guard let pair = opinionPair else { return nil }
+        func final(_ s: String) -> String? {
+            let re = "(?im)^\\s*\\*\\*(final answer|the answer|answer|result|son cevap|nihai cevap|cevap|sonuç|yanıt)\\s*:?\\*\\*\\s*:?(.*)$"
+            guard let r = s.range(of: re, options: .regularExpression) else { return nil }
+            var line = String(s[r])
+            if let colon = line.range(of: "**", options: .backwards) { line = String(line[colon.upperBound...]) }
+            let norm = line.lowercased().replacingOccurrences(of: "[^a-z0-9=<>.,()+\\-−]", with: "", options: .regularExpression)
+            return norm.isEmpty ? nil : norm
+        }
+        guard let a = final(pair.first.text), let b = final(pair.second.text) else { return nil }
+        return a == b
+    }
+
+    // MARK: Line-by-line check pins
+
+    /// Maps the open answer's ```check lines (boxes in crop fractions) to page coordinates.
+    private func updateCheckPins() {
+        guard let t = thread,
+              let answer = t.messages.last(where: { $0.role == .assistant }),
+              let result = AICheckResult.parse(answer.text),
+              let size = provider?.pageSize(of: t.pageID) else {
+            if !checkPins.isEmpty { checkPins = [] }
+            return
+        }
+        let crop = t.isFullPage ? CGRect(origin: .zero, size: size)
+                                : AIRequestBuilder.cropRect(region: t.region.cgRect, pageSize: size)
+        let pins = result.lines.compactMap { l -> AICheckPin? in
+            guard let b = l.box else { return nil }
+            let r = CGRect(x: crop.minX + b.minX * crop.width, y: crop.minY + b.minY * crop.height,
+                           width: b.width * crop.width, height: b.height * crop.height)
+            return AICheckPin(index: l.index, status: l.status, pageID: t.pageID, rect: r)
+        }
+        if pins != checkPins { checkPins = pins }
+    }
+
+    /// Pin tapped on the page: scroll the answer to that line.
+    func focusCheckLine(_ n: Int) {
+        runJS("fpFocusCheckLine(\(n))")
+    }
+
+    private func runJS(_ js: String) {
+        jsCounter += 1
+        status.jsCommand = AIJSCommand(id: jsCounter, js: js)
+    }
+
+    // MARK: Messages from the answer page
+
+    /// "I'll write it" on a guided step: open the reply canvas with that step as context.
+    func requestDrawing(context: String?) {
+        jsCounter += 1
+        status.drawRequest = AIDrawRequest(id: jsCounter, context: context)
+    }
+
+    /// Variant shown for a second opinion (0 first, 1 second).
+    func showVariant(_ v: Int) {
+        if status.variant != v { status.variant = v }
+    }
+
+    // MARK: Notes on the page
+
+    /// All notes on a page (from every thread of this notebook).
+    func notes(on pageID: UUID) -> [(threadID: UUID, note: AIPageNote)] {
+        threads.flatMap { t in (t.notes ?? []).filter { $0.pageID == pageID }.map { (t.id, $0) } }
+    }
+
+    var allNotes: [(threadID: UUID, note: AIPageNote)] {
+        threads.flatMap { t in (t.notes ?? []).map { (t.id, $0) } }
+    }
+
+    /// Drops a step / the final answer onto the page, just below the selection.
+    func addNote(title: String, markdown: String) {
+        guard var t = thread, threads.contains(where: { $0.id == t.id }) else { return }
+        let r = t.region.cgRect
+        let existing = (t.notes ?? []).count
+        let size = provider?.pageSize(of: t.pageID) ?? CGSize(width: 612, height: 792)
+        let x = min(max(16, r.minX), max(16, size.width - 300))
+        let y = min(t.isFullPage ? 60 + Double(existing) * 70 : r.maxY + 12 + Double(existing) * 64,
+                    Double(size.height) - 60)
+        let note = AIPageNote(pageID: t.pageID, x: Double(x), y: y,
+                              title: String(title.prefix(80)), markdown: String(markdown.prefix(1200)))
+        t.notes = (t.notes ?? []) + [note]
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.6)
+        upsert(t)
+    }
+
+    func updateNote(_ id: UUID, in threadID: UUID, _ change: (inout AIPageNote) -> Void) {
+        guard let i = threads.firstIndex(where: { $0.id == threadID }),
+              let j = threads[i].notes?.firstIndex(where: { $0.id == id }) else { return }
+        var t = threads[i]
+        change(&t.notes![j])
+        upsert(t)
+    }
+
+    func deleteNote(_ id: UUID, in threadID: UUID) {
+        guard let i = threads.firstIndex(where: { $0.id == threadID }) else { return }
+        var t = threads[i]
+        t.notes?.removeAll { $0.id == id }
+        if t.notes?.isEmpty == true { t.notes = nil }
+        upsert(t)
+    }
+
+    // MARK: Offline queue
+
+    /// Saves the question (with its images) and shows it as queued; it is sent when online.
+    private func enqueueOffline() {
+        guard var t = thread else { return }
+        t.queued = true
+        upsert(t)
+        queuedCount = threads.filter { $0.queued == true }.count
+        offlineNudge += 1
+        phase = .failed(.offline)
+    }
+
+    /// Sends queued questions one at a time in the background when the connection returns.
+    func sendQueued() {
+        guard queueTask == nil, !isOffline else { return }
+        queueTask = Task { [weak self] in
+            while let self, !self.isOffline, !Task.isCancelled,
+                  let next = self.threads.first(where: { $0.queued == true }) {
+                await self.answerQueued(next)
+            }
+            self?.queueTask = nil
+        }
+    }
+
+    private func answerQueued(_ queued: AIThread) async {
+        var t = queued
+        t.queued = nil
+        // The open answer shows it streaming like any other answer.
+        if thread?.id == t.id {
+            upsert(t)
+            queuedCount = threads.filter { $0.queued == true }.count
+            liveText = ""
+            phase = .thinking
+            pendingMode = t.messages.first?.mode ?? "custom"
+            pendingTier = defaultTier
+            pendingResumePrefix = nil
+            pendingSecond = false
+            pendingCheck = t.messages.first?.mode == AIQuickAction.check.rawValue
+            pendingGuided = false
+            status.stage = .sending
+            startStream()
+            await streamTask?.value
+            return
+        }
+        guard let imgs = await loadImages(for: t) else { upsert(t); return }
+        let first = firstTexts[t.id] ?? fallbackFirstText(for: t)
+        let messages = AIRequestBuilder.messages(for: t, images: imgs, firstText: first)
+        let body = AIRequestBuilder.body(mode: t.messages.first?.mode ?? "custom", tier: defaultTier,
+                                         pageInfo: pageInfo(for: t), messages: messages)
+        var text = ""
+        var answeredBy: String?
+        do {
+            for try await event in AIClient.shared.ask(body: body) {
+                switch event {
+                case .meta(let m, _, _): answeredBy = m
+                case .text(let s): text += s
+                case .stop: break
+                }
+            }
+        } catch {
+            if case AIError.offline = error { return }   // stays queued
+            t.queued = nil
+            upsert(t)
+            queuedCount = threads.filter { $0.queued == true }.count
+            return
+        }
+        let (clean, suggestions) = AIAnswerText.extractFollowups(text)
+        if !clean.isEmpty {
+            t.messages.append(AIMessage(role: .assistant, text: clean, mode: nil, model: answeredBy))
+            t.followups = suggestions.isEmpty ? nil : suggestions
+        }
+        upsert(t)
+        queuedCount = threads.filter { $0.queued == true }.count
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
 
     private func fallbackFirstText(for t: AIThread) -> String {
@@ -745,6 +1181,8 @@ final class AIController: ObservableObject, AISelectionHandling {
             // Keep anything created meanwhile (unlikely) on top of what was on disk.
             let fresh = self.threads.filter { t in !list.contains(where: { $0.id == t.id }) }
             self.threads = list + fresh
+            self.queuedCount = self.threads.filter { $0.queued == true }.count
+            if self.queuedCount > 0 { self.sendQueued() }
         }
     }
 

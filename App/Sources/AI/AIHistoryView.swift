@@ -250,10 +250,12 @@ private struct AIHistoryRow: View {
     }
 
     private var preview: String {
+        if thread.queued == true { return AIL.t("Queued — sends when you're back online") }
         let answer = thread.messages.first(where: { $0.role == .assistant })?.text ?? ""
+        if let check = AICheckResult.parse(answer), !check.summary.isEmpty { return check.summary }
         let line = answer.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
-            .first(where: { !$0.isEmpty && !$0.hasPrefix("```") && !$0.hasPrefix("|") }) ?? ""
+            .first(where: { !$0.isEmpty && !$0.hasPrefix("```") && !$0.hasPrefix("|") && !$0.hasPrefix("{") && !$0.hasPrefix("[") }) ?? ""
         return AIAnswerText.plain(line)
     }
 

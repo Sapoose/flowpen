@@ -90,6 +90,7 @@
       parts.push({ prose: true, text: src.slice(last, start) });
       var lang = m[3].trim().toLowerCase(), body = m[4], closed = m[5] !== "";
       if (lang === "graph") parts.push({ prose: false, graph: true, body: body, closed: closed });
+      else if (lang === "check") parts.push({ prose: false, check: true, body: body, closed: closed });
       else parts.push({ prose: false, text: src.slice(start, m.index + m[0].length) + (closed ? "" : "\n" + m[2]) });
       last = m.index + m[0].length;
       if (m[0].length === 0) re.lastIndex++;
@@ -97,6 +98,11 @@
     parts.push({ prose: true, text: src.slice(last) });
 
     var out = parts.map(function (p) {
+      if (p.check) {
+        if (!p.closed) return streaming ? "\n\n" + hold('<div class="chk pending">' + escapeHTML(label("checking")) + "</div>") + "\n\n" : "";
+        var html = renderCheck(p.body);
+        return html ? "\n\n" + hold(html) + "\n\n" : "";
+      }
       if (p.graph) {
         if (!p.closed && streaming) return "\n\n" + hold('<div class="fp-graph pending">' + escapeHTML(label("graphPending")) + "</div>") + "\n\n";
         return "\n\n" + hold('<div class="fp-graph-slot" data-key="' + escapeHTML(p.body.trim()) + '"></div>') + "\n\n";
@@ -196,7 +202,7 @@
   var FINAL_RE = new RegExp("^(" + FINAL_WORDS + ")\\s*[:\uFF1A]\\s*", "i");
   var FINAL_HEAD_RE = new RegExp("^(" + FINAL_WORDS + ")\\s*[:\uFF1A]?\\s*$", "i");
   var CALLOUT_RE = /^((?:hint|tip|note|remember|key idea|warning|careful|caution|watch out|common mistake|important|check|ipucu|İpucu|not|hatırla|anahtar fikir|dikkat|uyarı|sık yapılan hata|önemli|kontrol)(?:\s*\d{1,2})?)\s*[:\uFF1A]\s*/i;
-  var ALERT_RE = /^\[!(note|tip|hint|important|warning|caution)\]\s*/i;
+  var ALERT_RE = /^\[!(note|tip|hint|important|warning|caution|check)\]\s*/i;
 
   function calloutKind(word) {
     var w = word.replace(/İ/g, "i").toLowerCase();
@@ -279,7 +285,21 @@
         var first = node.firstElementChild, kind = "note", word = null;
         if (first && first.tagName === "P") {
           text = first.textContent.replace(/^\s+/, "");
-          if ((m = ALERT_RE.exec(text))) {
+          if ((m = ALERT_RE.exec(text)) && m[1].toLowerCase() === "check") {
+            // "CHECK THIS": the model is unsure how it read something. Ask the student.
+            stripText(first, m[0].length);
+            var ask = el("aside", "callout verify");
+            ask.appendChild(el("span", "verify-k", label("checkThis")));
+            var vb = moveChildren(node, el("div", "callout-body"));
+            ask.appendChild(vb);
+            var row = el("div", "verify-actions");
+            var yes = el("button", "verify-yes", label("yes")); yes.type = "button";
+            var no = el("button", "verify-no", label("noFix")); no.type = "button";
+            row.appendChild(yes); row.appendChild(no);
+            ask.appendChild(row);
+            root.replaceChild(ask, node);
+            continue;
+          } else if ((m = ALERT_RE.exec(text))) {
             stripText(first, m[0].length);
             kind = calloutKind(m[1] === "caution" ? "warning" : m[1]);
             word = label(kind === "hint" ? "hint" : kind === "warn" ? "warning" : "note");
@@ -324,9 +344,9 @@
 
   // ---------- User turns ----------
   /** "> quote" lines become a quote block above the question; optional drawing thumbnail. */
-  function makeQuestion(text, image) {
+  function makeQuestion(text, image, time) {
     var q = el("div", "question");
-    q.setAttribute("data-label", label("youAsked"));
+    q.setAttribute("data-label", label("youAsked") + (time ? " · " + time : ""));
     var lines = String(text || "").split("\n"), quote = [], i = 0;
     while (i < lines.length && /^>\s?/.test(lines[i])) { quote.push(lines[i].replace(/^>\s?/, "")); i++; }
     var rest = lines.slice(i).join("\n").replace(/^\s+/, "");
@@ -341,9 +361,230 @@
     return q;
   }
 
+  // ---------- Line-by-line check (```check JSON) ----------
+  var crop = { url: "", aspect: 1 };
+  function renderCheck(body) {
+    var data;
+    try { data = JSON.parse(body); } catch (e) { return ""; }
+    if (!data || !Array.isArray(data.lines) || !data.lines.length) return "";
+    var counts = { ok: 0, missing: 0, wrong: 0 };
+    var rows = data.lines.slice(0, 30).map(function (l, i) {
+      var st = /^(ok|missing|wrong)$/.test(l.status) ? l.status : "missing";
+      counts[st]++;
+      var mark = st === "ok" ? "✓" : st === "wrong" ? "✕" : "–";
+      var snippet = "";
+      var b = Array.isArray(l.box) && l.box.length === 4 ? l.box.map(Number) : null;
+      if (b && crop.url && b[2] > b[0] && b[3] > b[1] && b.every(function (v) { return v >= 0 && v <= 1; })) {
+        // Show the student's own ink for that line: the crop image, zoomed to the box.
+        var bw = b[2] - b[0], bh = b[3] - b[1];
+        var h = 34, w = Math.min(220, Math.max(60, h * (bw / bh) / crop.aspect));
+        h = Math.min(44, w * (bh / bw) * crop.aspect);
+        var px = bw < 1 ? (b[0] / (1 - bw)) * 100 : 0, py = bh < 1 ? (b[1] / (1 - bh)) * 100 : 0;
+        snippet = '<span class="chk-ink" style="width:' + w.toFixed(0) + "px;height:" + h.toFixed(0) +
+          "px;background-image:url(" + crop.url + ");background-size:" + (100 / bw).toFixed(2) + "% " + (100 / bh).toFixed(2) +
+          "%;background-position:" + px.toFixed(2) + "% " + py.toFixed(2) + '%"></span>';
+      } else if (l.text) {
+        snippet = '<span class="chk-tex">' + renderTeX(String(l.text), false) + "</span>";
+      }
+      return '<div class="chk-row ' + st + '" id="chk-' + (i + 1) + '"><span class="chk-mark">' + mark +
+        '</span><span class="chk-line"><span class="chk-n">S' + (i + 1) + "</span>" + snippet +
+        '</span><span class="chk-why">' + escapeHTML(String(l.reason || "")) + "</span></div>";
+    }).join("");
+    var tally = [];
+    if (counts.ok) tally.push(counts.ok + " " + label("correct"));
+    if (counts.missing) tally.push(counts.missing + " " + label("missing"));
+    if (counts.wrong) tally.push(counts.wrong + " " + label("wrong"));
+    return '<div class="chk">' +
+      (data.summary ? '<h2 class="chk-summary">' + escapeHTML(String(data.summary)) + "</h2>" : "") +
+      '<div class="chk-head"><span>' + escapeHTML(label("yourLines")) + "</span><span>" + escapeHTML(tally.join(" · ")) + "</span></div>" +
+      rows + "</div>";
+  }
+
+  // ---------- Guided steps ("Try first") ----------
+  var guidedState = new Map();   // key -> { revealed: n, hints: Set, final: bool }
+  var HINT_RE = /^(hint|ipucu|i̇pucu|İpucu)\s*[:\uFF1A]/i;
+  function blockText(b) { return (b.textContent || "").replace(/\s+/g, " ").trim(); }
+
+  /** Groups a turn's blocks into steps; hides later steps and the final answer until asked. */
+  function applyGuided(container, key, streaming) {
+    var state = guidedState.get(key);
+    if (!state) { state = { revealed: 0, hints: new Set(), final: false }; guidedState.set(key, state); }
+    var blocks = Array.prototype.slice.call(container.children);
+    var steps = [], finals = [], cur = null;
+    blocks.forEach(function (b) {
+      b.classList.remove("g-hidden", "g-locked", "g-current", "g-final");
+      var old = b.querySelectorAll(".g-actions, .g-lock, .g-final-box");
+      for (var i = 0; i < old.length; i++) old[i].remove();
+      var hint = b.querySelectorAll(".g-hint");
+      for (var j = 0; j < hint.length; j++) hint[j].classList.remove("g-hint", "g-hint-hidden");
+      if (b.querySelector(".final, .final-h") || b.classList.contains("blk-final-h")) { finals.push(b); cur = null; return; }
+      if (b.querySelector(".step-h")) { cur = { head: b, body: [] }; steps.push(cur); return; }
+      if (cur) cur.body.push(b);
+    });
+    if (!steps.length) return;
+    steps.forEach(function (st, i) {
+      // The step's "Hint:" paragraph (in the heading block or the body) stays hidden until asked.
+      var hints = [];
+      [st.head].concat(st.body).forEach(function (b) {
+        var ps = b.querySelectorAll("p, .callout");
+        for (var k = 0; k < ps.length; k++) {
+          if (HINT_RE.test(blockText(ps[k])) || ps[k].classList.contains("hint")) {
+            ps[k].classList.add("g-hint");
+            hints.push({ el: ps[k], inHead: b === st.head });
+          }
+        }
+      });
+      var shown = state.final || i < state.revealed || state.hints.has(i);
+      hints.forEach(function (h) { if (!shown) h.el.classList.add("g-hint-hidden"); });
+      if (i < state.revealed || state.final) return;
+      if (i === state.revealed) {
+        st.head.classList.add("g-current");
+        st.body.forEach(function (b) { b.classList.add("g-hidden"); });
+        if (!streaming) {
+          var acts = el("div", "g-actions");
+          // A revealed hint that lives in the (hidden) body is shown under the title.
+          if (state.hints.has(i)) {
+            hints.forEach(function (h) {
+              if (h.inHead) return;
+              var c = h.el.cloneNode(true); c.classList.remove("g-hint", "g-hint-hidden"); c.classList.add("g-hint-shown");
+              acts.appendChild(c);
+            });
+          }
+          [["write", label("writeIt")], ["hint", label("smallHint")], ["show", label("show")]].forEach(function (a) {
+            if (a[0] === "hint" && (state.hints.has(i) || !hints.length)) return;
+            var btn = el("button", "g-btn g-act-" + a[0], a[1]); btn.type = "button";
+            btn.setAttribute("data-act", a[0]); btn.setAttribute("data-step", String(i));
+            btn.setAttribute("data-key", key);
+            acts.appendChild(btn);
+          });
+          st.head.appendChild(acts);
+        }
+      } else {
+        st.head.classList.add("g-locked");
+        st.head.appendChild(el("span", "g-lock", label("unlocksAfter").replace("{n}", pad2(i))));
+        st.body.forEach(function (b) { b.classList.add("g-hidden"); });
+      }
+    });
+    if (!state.final) {
+      finals.forEach(function (b) { b.classList.add("g-hidden"); });
+      if (finals.length && !streaming) {
+        var box = el("div", "g-final-box");
+        box.appendChild(el("span", "g-final-k", label("answerLabel")));
+        box.appendChild(el("span", "g-final-v", label("hiddenAnswer")));
+        var sb = el("button", "g-btn g-showfinal", label("show")); sb.type = "button";
+        sb.setAttribute("data-act", "final"); sb.setAttribute("data-key", key);
+        box.appendChild(sb);
+        finals[finals.length - 1].appendChild(box);
+        finals[finals.length - 1].classList.add("g-final");
+        finals[finals.length - 1].classList.remove("g-hidden");
+      }
+    }
+  }
+
+  function guidedAction(btn) {
+    var key = btn.getAttribute("data-key"), act = btn.getAttribute("data-act");
+    var state = guidedState.get(key);
+    if (!state) return;
+    var i = parseInt(btn.getAttribute("data-step") || "0", 10);
+    if (act === "write") {
+      var head = btn.closest(".blk");
+      post({ type: "drawStep", text: head ? blockText(head).replace(btn.parentNode.textContent, "").trim() : "" });
+      return;
+    }
+    if (act === "hint") state.hints.add(i);
+    if (act === "show") state.revealed = Math.max(state.revealed, i + 1);
+    if (act === "final") { state.final = true; }
+    rerenderAll();
+  }
+
+  // ---------- Note on page ----------
+  /** Adds a small "Note on page" button to step and final-answer blocks of finished turns. */
+  function addNoteButtons(container) {
+    var blocks = Array.prototype.slice.call(container.children);
+    blocks.forEach(function (b, i) {
+      var old = b.querySelector(".note-btn");
+      if (old) old.remove();
+      if (b.classList.contains("g-hidden") || b.classList.contains("g-locked") || b.classList.contains("g-current")) return;
+      var isStep = !!b.querySelector(".step-h, .step-p"), isFinal = !!b.querySelector(".final");
+      if (!isStep && !isFinal) return;
+      var btn = el("button", "note-btn", label("noteOnPage")); btn.type = "button";
+      btn.setAttribute("data-idx", String(i));
+      b.appendChild(btn);
+    });
+  }
+
+  function noteAction(btn) {
+    var b = btn.closest(".blk");
+    if (!b) return;
+    var src = b._src || "";
+    var title;
+    var stepN = b.querySelector(".step-n"), stepH = b.querySelector(".step-h, .step-p");
+    if (b.querySelector(".final")) title = label("finalAnswerNote");
+    else if (stepH) {
+      title = (label("stepWord") + " " + (stepN ? stepN.textContent : "")).trim();
+      var h = b.querySelector(".step-h");
+      if (h) title += " · " + blockText(h).replace(/^\d+\s*/, "").replace(btn.textContent, "").trim();
+      // A heading-only block: take the next block's text too.
+      var next = b.nextElementSibling;
+      if (h && next && next._src && !next.querySelector(".step-h")) src += "\n\n" + next._src;
+    }
+    post({ type: "note", title: title || label("noteOnPage"), markdown: src });
+    btn.textContent = "✓";
+  }
+
+  // ---------- First answer → summary card when the conversation continues ----------
+  function summarize(turnEl) {
+    var card = el("div", "first-card");
+    var steps = turnEl.querySelectorAll(".step-h, .step-p");
+    var head = el("div", "first-head");
+    head.appendChild(el("span", "first-k", label("firstAnswer") + (steps.length ? " · " + steps.length + " " + label("steps") : "")));
+    var tog = el("button", "first-toggle", label("open")); tog.type = "button";
+    head.appendChild(tog);
+    card.appendChild(head);
+    var list = el("div", "first-list");
+    for (var i = 0; i < Math.min(steps.length, 6); i++) {
+      var row = el("div", "first-row");
+      var n = steps[i].querySelector(".step-n");
+      row.appendChild(el("span", "first-n", n ? n.textContent : pad2(i + 1)));
+      var t = steps[i].classList.contains("step-h") ? steps[i].textContent : (steps[i].querySelector(".step-body") || steps[i]).textContent;
+      row.appendChild(el("span", "first-t", t.replace(n ? n.textContent : "", "").trim().slice(0, 90)));
+      list.appendChild(row);
+    }
+    var fin = turnEl.querySelector(".final-v");
+    if (fin) {
+      var fr = el("div", "first-row first-final");
+      fr.appendChild(el("span", "first-n", "→"));
+      var fv = el("span", "first-t"); fv.innerHTML = fin.innerHTML; fr.appendChild(fv);
+      list.appendChild(fr);
+    }
+    if (!steps.length && !fin) {
+      var p = turnEl.querySelector("p");
+      list.appendChild(el("div", "first-row", p ? p.textContent.slice(0, 160) : ""));
+    }
+    card.appendChild(list);
+    tog.addEventListener("click", function () {
+      var open = turnEl.classList.toggle("expanded");
+      tog.textContent = open ? label("close") : label("open");
+      reportHeight();
+    });
+    return card;
+  }
+
+  function stamp(t) {
+    var parts = ["AI"];
+    if (t.model) parts.push(String(t.model).toUpperCase());
+    if (t.time) parts.push(t.time);
+    return el("div", "ai-stamp", parts.join(" · "));
+  }
+
   // ---------- Labels ----------
   var labels = { newBelow: "New", askAboutThis: "Ask about this", graphPending: "Drawing graph…", graphInvalid: "This graph could not be drawn.",
-                 graph: "Graph", youAsked: "You asked", hint: "Hint", note: "Note", warning: "Watch out" };
+                 graph: "Graph", youAsked: "You asked", hint: "Hint", note: "Note", warning: "Watch out",
+                 checking: "Checking your lines…", yourLines: "Your lines", correct: "correct", missing: "missing", wrong: "wrong",
+                 checkThis: "Check this", yes: "Yes", noFix: "No, fix it", writeIt: "I'll write it", smallHint: "Small hint",
+                 show: "Show", unlocksAfter: "Unlocks after step {n}", answerLabel: "Answer", hiddenAnswer: "Hidden — finish first",
+                 noteOnPage: "Note on page", firstAnswer: "First answer", steps: "steps", open: "Open", close: "Close",
+                 you: "You", finalAnswerNote: "Final answer", stepWord: "Step" };
   function label(k) { return labels[k] || k; }
 
   // ---------- Scroll pinning ----------
@@ -413,6 +654,7 @@
   function renderBlock(src, streaming) {
     var el = document.createElement("div");
     el.className = "blk";
+    el._src = src;
     el.innerHTML = toHTML(src, streaming);
     enhance(el);
     return el;
@@ -460,13 +702,29 @@
     historyKey = key;
     var root = document.getElementById("history");
     root.textContent = "";
-    (turns || []).forEach(function (t, i) {
+    var list = turns || [];
+    var assistantSeen = 0;
+    list.forEach(function (t, i) {
       if (t.role === "user") {
-        if (t.text || t.image) root.appendChild(makeQuestion(t.text, t.image));
+        // Never print the question twice: a trailing question that the live turn shows is skipped.
+        var liveQ = lastLiveParams && liveHasQuestion ? lastLiveParams.question : null;
+        if (i === list.length - 1 && liveQ && liveQ === t.text) return;
+        if (t.text || t.image) root.appendChild(makeQuestion(t.text, t.image, t.time));
       } else {
         var turn = document.createElement("div");
         turn.className = "turn";
-        splitBlocks(stripFollowups(t.text, false)).forEach(function (b) { turn.appendChild(renderBlock(b, false)); });
+        if (t.model || t.time) turn.appendChild(stamp(t));
+        var body = el("div", "turn-body");
+        splitBlocks(stripFollowups(t.text, false)).forEach(function (b) { body.appendChild(renderBlock(b, false)); });
+        if (t.guided) applyGuided(body, t.key || ("h" + i), false);
+        addNoteButtons(body);
+        turn.appendChild(body);
+        // The first answer folds into a summary card once the conversation continues.
+        if (assistantSeen === 0 && (i < list.length - 1 || liveHasQuestion)) {
+          turn.classList.add("collapsible");
+          turn.insertBefore(summarize(body), body);
+        }
+        assistantSeen++;
         root.appendChild(turn);
       }
     });
@@ -478,7 +736,11 @@
   window.render = function (md, opts) {
     opts = opts || {};
     pendingLive = { md: md || "", streaming: !!opts.streaming, dim: !!opts.dim, question: opts.question || "",
-                    image: opts.questionImage || "" };
+                    image: opts.questionImage || "", guided: !!opts.guided, key: opts.key || "live",
+                    model: opts.model || "", time: opts.time || "" };
+    // Final states (done / cleared / failed) render right away: a deferred frame could leave the
+    // finished answer showing twice (history + live) when the web view isn't painting.
+    if (!pendingLive.streaming) { flushLive(); return; }
     if (rafPending) return;
     rafPending = true;
     (window.requestAnimationFrame || function (f) { return setTimeout(f, 16); })(flushLive);
@@ -492,26 +754,40 @@
     renderLiveNow(p);
   }
 
+  var lastLiveParams = null, liveHasQuestion = false;
   function renderLiveNow(p) {
     p.md = stripFollowups(p.md, p.streaming);
-    var key = (p.streaming ? "1" : "0") + (p.dim ? "1" : "0") + p.question + "\u0000" + p.md;
+    var key = (p.streaming ? "1" : "0") + (p.dim ? "1" : "0") + (p.guided ? "g" : "") + p.key + "\u0001" + p.question + "\u0000" + p.md;
     if (key === lastLive) return;
     lastLive = key;
+    lastLiveParams = p;
+    var hadQuestion = liveHasQuestion;
+    liveHasQuestion = !!(p.question || p.image) && !!(p.md || p.streaming);
+    if (hadQuestion !== liveHasQuestion && historyKey !== null) {
+      // A follow-up started/ended: refold the first answer.
+      var hk = historyKey; historyKey = null; window.setThread(JSON.parse(hk));
+    }
     var live = document.getElementById("live");
     lastLiveImage = p.image || "";
     var qKey = p.question + "\u0000" + (p.image || "");
     if (liveQuestion !== qKey) {
       liveQuestion = qKey;
       live.textContent = "";
-      if (p.question || p.image) live.appendChild(makeQuestion(p.question, p.image));
+      if (p.question || p.image) live.appendChild(makeQuestion(p.question, p.image, p.time));
       var turn = document.createElement("div");
       turn.className = "turn";
       live.appendChild(turn);
     }
-    var body = live.lastElementChild;
+    var turnEl = live.lastElementChild;
+    var stampEl = turnEl.querySelector(".ai-stamp");
+    if (p.model && !stampEl) turnEl.insertBefore(stamp(p), turnEl.firstChild);
+    var body = turnEl.querySelector(".turn-body");
+    if (!body) { body = el("div", "turn-body"); turnEl.appendChild(body); }
     var old = body.querySelector(".caret");
     if (old) old.remove();
     renderInto(body, p.md, p.streaming);
+    if (p.guided) applyGuided(body, p.key, p.streaming);
+    if (!p.streaming && !p.dim) addNoteButtons(body);
     live.classList.toggle("dim", p.dim);
     if (p.streaming) addCaret(body.lastElementChild || body);
     afterUpdate(p.streaming);
@@ -550,6 +826,28 @@
     document.body.classList.toggle("compact", !!on);
     if (was !== !!on) rerenderAll();
   };
+  /** Crop image of the selection (data URL) and its height/width ratio, for check-line ink snippets. */
+  window.setCrop = function (url, aspect) {
+    if (!/^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(url || "")) return;
+    if (crop.url === url) return;
+    crop.url = url; crop.aspect = aspect > 0 ? aspect : 1;
+    rerenderAll();
+  };
+  /** Scroll to a checked line and flash it (page pin tapped). */
+  window.fpFocusCheckLine = function (n) {
+    var rows = document.querySelectorAll('[id="chk-' + parseInt(n, 10) + '"]');
+    var row = rows[rows.length - 1];
+    if (!row) return;
+    pinned = false;
+    row.scrollIntoView({ block: "center", behavior: "smooth" });
+    row.classList.remove("flash"); void row.offsetWidth; row.classList.add("flash");
+  };
+  /** Report the content height now (card sizing after the web view is reused or resized). */
+  window.forceHeight = function () {
+    lastHeight = -1;
+    clearTimeout(heightTimer); heightTimer = null; lastHeightPost = 0;
+    reportHeight();
+  };
   window.scrollToBottom = function () { pinned = true; newBtn().hidden = true; afterUpdate(false); };
 
   function rerenderAll() {
@@ -558,13 +856,8 @@
     blockCache.clear();
     var h = historyKey; historyKey = null;
     if (h !== null) window.setThread(JSON.parse(h));
-    var l = lastLive; lastLive = null; liveQuestion = null;
-    if (l !== null) {
-      // key = flags + question + NUL + md
-      var nul = l.indexOf("\u0000");
-      renderLiveNow({ md: l.slice(nul + 1), streaming: l[0] === "1", dim: l[1] === "1", question: l.slice(2, nul),
-                      image: lastLiveImage });
-    }
+    var lp = lastLiveParams; lastLive = null; liveQuestion = null;
+    if (lp) renderLiveNow(lp);
   }
 
   // ---------- Quote & ask: pill over a text selection ----------
@@ -614,6 +907,22 @@
   document.addEventListener("DOMContentLoaded", function () {
     newBtn().addEventListener("click", function () { window.scrollToBottom(); });
     document.addEventListener("click", function (e) {
+      var t = e.target.closest ? e.target : null;
+      if (t) {
+        var g = t.closest(".g-btn");
+        if (g) { e.preventDefault(); guidedAction(g); return; }
+        var nb = t.closest(".note-btn");
+        if (nb) { e.preventDefault(); noteAction(nb); return; }
+        var vy = t.closest(".verify-yes");
+        if (vy) { var box = vy.closest(".verify"); box.classList.add("confirmed"); vy.parentNode.remove(); return; }
+        var vn = t.closest(".verify-no");
+        if (vn) {
+          var bx = vn.closest(".verify");
+          var body = bx.querySelector(".callout-body");
+          post({ type: "quote", text: body ? body.textContent.trim() : "" });
+          return;
+        }
+      }
       var a = e.target.closest && e.target.closest("a");
       if (a) { e.preventDefault(); post({ type: "link", url: a.getAttribute("href") }); }
     });

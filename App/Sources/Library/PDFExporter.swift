@@ -24,9 +24,14 @@ enum PDFExporter {
         let inkFolder = store.inkFolder(for: notebook.id)
         let title = notebook.title
         let pages = meta.pages
+        // Paper template of each blank page (drawn as vector lines in the export).
+        let extras = NotebookExtras.load(for: notebook.id)
+        var styles: [UUID: PaperStyle] = [:]
+        for ref in pages { if case .blank = ref.kind { styles[ref.id] = PaperStyle.of(pageID: ref.id, meta: meta, extras: extras) } }
+        let paper = styles
 
         return try await Task.detached(priority: .userInitiated) {
-            try render(title: title, pages: pages, pdfURL: pdfURL, inkFolder: inkFolder, progress: progress)
+            try render(title: title, pages: pages, paper: paper, pdfURL: pdfURL, inkFolder: inkFolder, progress: progress)
         }.value
     }
 
@@ -39,6 +44,7 @@ enum PDFExporter {
 
     private static func render(title: String,
                                pages: [PageRef],
+                               paper: [UUID: PaperStyle] = [:],
                                pdfURL: URL,
                                inkFolder: URL,
                                progress: @Sendable (Double) -> Void) throws -> URL {
@@ -56,7 +62,7 @@ enum PDFExporter {
         try renderer.writePDF(to: outURL) { ctx in
             for (i, ref) in pages.enumerated() {
                 autoreleasepool {
-                    drawPage(ref, doc: doc, inkFolder: inkFolder, ctx: ctx)
+                    drawPage(ref, doc: doc, inkFolder: inkFolder, ctx: ctx, paper: paper[ref.id] ?? .blank)
                 }
                 progress(Double(i + 1) / Double(pages.count))
             }
@@ -67,13 +73,15 @@ enum PDFExporter {
     private static func drawPage(_ ref: PageRef,
                                  doc: PDFDocument?,
                                  inkFolder: URL,
-                                 ctx: UIGraphicsPDFRendererContext) {
+                                 ctx: UIGraphicsPDFRendererContext,
+                                 paper: PaperStyle = .blank) {
         switch ref.kind {
         case .blank(let w, let h):
             let size = CGSize(width: w, height: h)
             ctx.beginPage(withBounds: CGRect(origin: .zero, size: size), pageInfo: [:])
             UIColor.white.setFill()
             UIRectFill(CGRect(origin: .zero, size: size))
+            paper.draw(in: ctx.cgContext, size: size)          // template behind the ink (top-left space)
             drawInk(ref.id, size: size, inkFolder: inkFolder)
 
         case .pdfSpaced(let index, let crop, let spaces):

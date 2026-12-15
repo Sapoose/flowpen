@@ -11,6 +11,36 @@
         }
       }
     },
+    "%lld results · %lld pages": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld sonuç · %2$lld sayfa"
+          }
+        }
+      }
+    },
+    "A straight drag selects a rectangle.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Düz sürükleme dikdörtgen seçer."
+          }
+        }
+      }
+    },
+    "AI": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI"
+          }
+        }
+      }
+    },
     "AI history": {
       "localizations": {
         "tr": {
@@ -27,6 +57,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "AI kement"
+          }
+        }
+      }
+    },
+    "Add page": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sayfa ekle"
+          }
+        }
+      }
+    },
+    "After p. %lld": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sayfa %lld'ten sonra"
+          }
+        }
+      }
+    },
+    "All": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tümü"
+          }
+        }
+      }
+    },
+    "Ask AI": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI'a sor"
           }
         }
       }
@@ -51,12 +121,62 @@
         }
       }
     },
+    "Ballpoint": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tükenmez"
+          }
+        }
+      }
+    },
+    "Bar": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bar"
+          }
+        }
+      }
+    },
+    "Blank": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Boş"
+          }
+        }
+      }
+    },
     "Blank page after": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Sonrasına boş sayfa"
+          }
+        }
+      }
+    },
+    "Bookmark page": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sayfayı yer imine ekle"
+          }
+        }
+      }
+    },
+    "Bookmarked": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yer imli"
           }
         }
       }
@@ -101,6 +221,86 @@
         }
       }
     },
+    "Color": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Renk"
+          }
+        }
+      }
+    },
+    "Copy": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kopyala"
+          }
+        }
+      }
+    },
+    "Cornell": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cornell"
+          }
+        }
+      }
+    },
+    "Cut": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kes"
+          }
+        }
+      }
+    },
+    "Dark PDF": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Karanlık PDF"
+          }
+        }
+      }
+    },
+    "Dim paper": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loş kağıt"
+          }
+        }
+      }
+    },
+    "Dotted": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Noktalı"
+          }
+        }
+      }
+    },
+    "Erased": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Silindi"
+          }
+        }
+      }
+    },
     "Eraser": {
       "localizations": {
         "tr": {
@@ -117,6 +317,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "Silgi modu"
+          }
+        }
+      }
+    },
+    "Erases only where the Pencil passes": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yalnızca kalemin geçtiği yeri siler"
+          }
+        }
+      }
+    },
+    "Fit": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sığdır"
+          }
+        }
+      }
+    },
+    "Floating": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yüzer"
+          }
+        }
+      }
+    },
+    "Fountain": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dolma"
           }
         }
       }
@@ -141,6 +381,26 @@
         }
       }
     },
+    "Graph": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Milimetrik"
+          }
+        }
+      }
+    },
+    "Grid": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kareli"
+          }
+        }
+      }
+    },
     "Hand": {
       "localizations": {
         "tr": {
@@ -151,12 +411,42 @@
         }
       }
     },
+    "Handwriting": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El yazısı"
+          }
+        }
+      }
+    },
+    "Highlight": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vurgu"
+          }
+        }
+      }
+    },
     "Highlighter": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fosforlu kalem"
+            "value": "Vurgulayıcı"
+          }
+        }
+      }
+    },
+    "Highlights": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vurgular"
           }
         }
       }
@@ -207,6 +497,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Kement"
+          }
+        }
+      }
+    },
+    "Lined": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Çizgili"
           }
         }
       }
@@ -271,6 +571,16 @@
         }
       }
     },
+    "Original": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Orijinal"
+          }
+        }
+      }
+    },
     "Page": {
       "localizations": {
         "tr": {
@@ -287,6 +597,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sayfa %1$lld / %2$lld"
+          }
+        }
+      }
+    },
+    "Page tone": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kağıt tonu"
           }
         }
       }
@@ -321,6 +641,36 @@
         }
       }
     },
+    "Pen type": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalem tipi"
+          }
+        }
+      }
+    },
+    "Pencil": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kurşun"
+          }
+        }
+      }
+    },
+    "Preset %lld": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ön ayar %lld"
+          }
+        }
+      }
+    },
     "Redo": {
       "localizations": {
         "tr": {
@@ -331,12 +681,32 @@
         }
       }
     },
+    "Redone": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yinelendi"
+          }
+        }
+      }
+    },
     "Remove": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Kaldır"
+          }
+        }
+      }
+    },
+    "Remove bookmark": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yer imini kaldır"
           }
         }
       }
@@ -361,6 +731,26 @@
         }
       }
     },
+    "Removes highlighter only; pen ink stays": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yalnızca vurguyu siler; kalem mürekkebi kalır"
+          }
+        }
+      }
+    },
+    "Removes whole strokes": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Çizgiyi tümüyle siler"
+          }
+        }
+      }
+    },
     "Rename": {
       "localizations": {
         "tr": {
@@ -377,6 +767,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Defteri yeniden adlandır"
+          }
+        }
+      }
+    },
+    "Resize space": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alanı boyutlandır"
           }
         }
       }
@@ -411,6 +811,16 @@
         }
       }
     },
+    "Save to presets": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ön ayara kaydet"
+          }
+        }
+      }
+    },
     "Search": {
       "localizations": {
         "tr": {
@@ -427,6 +837,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Belgede ara"
+          }
+        }
+      }
+    },
+    "Selects": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seçer"
           }
         }
       }
@@ -451,6 +871,36 @@
         }
       }
     },
+    "Snap to text": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Metne yapış"
+          }
+        }
+      }
+    },
+    "Space removed": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alan kaldırıldı"
+          }
+        }
+      }
+    },
+    "Straightens onto the text line": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Metin satırına düz oturur"
+          }
+        }
+      }
+    },
     "Stroke": {
       "localizations": {
         "tr": {
@@ -471,12 +921,52 @@
         }
       }
     },
+    "Thumbnail strip (landscape)": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Küçük resim şeridi (yatay)"
+          }
+        }
+      }
+    },
+    "Top bar style": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Üst bar stili"
+          }
+        }
+      }
+    },
     "Undo": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Geri al"
+          }
+        }
+      }
+    },
+    "Undone": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geri alındı"
+          }
+        }
+      }
+    },
+    "p. %lld": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S. %lld"
           }
         }
       }

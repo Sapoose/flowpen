@@ -12,10 +12,24 @@ final class LibraryTests: XCTestCase {
         add(shot)
     }
 
-    func testLibraryColorSheetAndSettings() throws {
+    private func launch(_ extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-uitest"]
+        app.launchArguments = ["-uitest"] + extra
         app.launch()
+        return app
+    }
+
+    private func dismissPopover(_ app: XCUIApplication) {
+        let region = app.otherElements["PopoverDismissRegion"]
+        if region.waitForExistence(timeout: 2) {
+            region.tap()
+        } else {
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.02)).tap()
+        }
+    }
+
+    func testLibraryColorPopoverAndSettings() throws {
+        let app = launch()
 
         let tile = app.buttons["notebookTile-Calculus Sample"]
         XCTAssertTrue(tile.waitForExistence(timeout: 30))
@@ -31,21 +45,83 @@ final class LibraryTests: XCTestCase {
         let swatch = app.buttons["colorSwatch-coral"]
         XCTAssertTrue(swatch.waitForExistence(timeout: 5))
         swatch.tap()
-        attach(app, "11-color-sheet")
-        let done = app.descendants(matching: .any).matching(identifier: "colorSheetDone").firstMatch
-        if done.waitForExistence(timeout: 3) { done.tap() } else { app.buttons["Done"].firstMatch.tap() }
+        attach(app, "11-color-popover")
+        dismissPopover(app)
 
         let settings = app.buttons["settingsButton"]
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
         settings.tap()
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "settingsDone").firstMatch.waitForExistence(timeout: 5)
-                      || app.buttons["Done"].firstMatch.waitForExistence(timeout: 2))
+        XCTAssertTrue(app.buttons["settingsDone"].waitForExistence(timeout: 5))
         attach(app, "12-settings")
-        app.swipeUp()
+        let storage = app.buttons["settingsCat-storage"]
+        XCTAssertTrue(storage.waitForExistence(timeout: 5))
+        storage.tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "storageStats").firstMatch.waitForExistence(timeout: 5))
         attach(app, "12b-settings-storage")
-        let sDone = app.descendants(matching: .any).matching(identifier: "settingsDone").firstMatch
-        if sDone.exists { sDone.tap() } else { app.buttons["Done"].firstMatch.tap() }
+        app.buttons["settingsDone"].tap()
+    }
+
+    func testNewNotebookWithTemplate() throws {
+        let app = launch()
+        XCTAssertTrue(app.buttons["notebookTile-Calculus Sample"].waitForExistence(timeout: 30))
+
+        app.buttons["importButton"].tap()
+        let dotted = app.buttons["paper-dotted"]
+        XCTAssertTrue(dotted.waitForExistence(timeout: 5))
+        dotted.tap()
+        attach(app, "15-new-notebook-popover")
+        let create = app.buttons["createNotebookButton"]
+        XCTAssertTrue(create.exists)
+        create.tap()
+
+        // The new notebook opens straight in the editor.
+        let back = app.buttons["backButton"]
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        back.tap()
+
+        let created = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'notebookTile-Untitled'")).firstMatch
+        XCTAssertTrue(created.waitForExistence(timeout: 10))
+    }
+
+    func testSelectModeMovesToSubject() throws {
+        let app = launch()
+        XCTAssertTrue(app.buttons["notebookTile-Linear Algebra"].waitForExistence(timeout: 30))
+
+        app.buttons["selectButton"].tap()
+        app.buttons["notebookTile-Linear Algebra"].tap()
+        XCTAssertTrue(app.staticTexts["selectionCount"].waitForExistence(timeout: 3))
+        attach(app, "16-select-mode")
+        app.buttons["bulkMove"].tap()
+        let history = app.buttons["History"].firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+        history.tap()
+
+        // The notebook now lives in the History subject.
+        let folder = app.buttons["folder-History"]
+        XCTAssertTrue(folder.waitForExistence(timeout: 5))
+        folder.tap()
+        XCTAssertTrue(app.buttons["notebookTile-Linear Algebra"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["notebookTile-World History"].exists)
+    }
+
+    func testDeleteGoesToRecentlyDeletedWithUndo() throws {
+        let app = launch()
+        let tile = app.buttons["notebookTile-World History"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 30))
+        sleep(2)
+        tile.press(forDuration: 1.2)
+        let delete = app.buttons["Delete"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+
+        // No alert: a banner offers Undo and the tile is gone.
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        let undo = app.buttons["bannerAction"].firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertFalse(tile.exists)
+        attach(app, "17-deleted-banner")
+        undo.tap()
+        XCTAssertTrue(app.buttons["notebookTile-World History"].waitForExistence(timeout: 5))
     }
 
     func testLibrarySortByName() throws {

@@ -9,6 +9,7 @@ struct EditorView: View {
     @StateObject private var editor: EditorController
     @StateObject private var ai = AIController()
     @ObservedObject private var settings = AppSettings.shared
+    @ObservedObject private var prefs = EditorPrefs.shared
     @Environment(\.dismiss) private var dismiss
 
     /// Measured long side of the tool toolbar (same in horizontal and vertical layouts).
@@ -23,35 +24,20 @@ struct EditorView: View {
         _editor = StateObject(wrappedValue: EditorController(notebook: notebook))
     }
 
+    private var isBar: Bool { settings.editorChromeStyle == .bar }
+
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                EditorCanvasRepresentable(controller: editor)
-                    .ignoresSafeArea()
+                content(size: geo.size, safeTop: geo.safeAreaInsets.top)
+
+                if isBar { solidBar(size: geo.size) } else { floatingRow(size: geo.size) }
 
                 if isDraggingToolbar {
-                    DockTargets(size: geo.size)
+                    DockTargets(size: geo.size, topY: EditorChrome.rowTop(isBar) + EditorChrome.rowHeight(isBar) / 2)
                 }
-
-                topRow(size: geo.size)
-
-                sidePanel
 
                 toolbar(size: geo.size)
-
-                PagePill(current: editor.currentIndex + 1,
-                         total: editor.pageCount,
-                         isActive: editor.isScrolling) { n in
-                    guard n >= 1, n <= editor.pageCount else { return false }
-                    editor.goToPage(n - 1)
-                    return true
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                .padding(20)
-                .padding(.trailing, trailingPanelWidth)
-                .opacity(ai.chipsVisible ? 0 : 1)
-                .allowsHitTesting(!ai.chipsVisible)
-                .animation(Theme.Motion.fade, value: ai.chipsVisible)
 
                 if let request = editor.spaceMenu {
                     SpaceMenuView(request: request, rootSize: geo.size,
@@ -60,6 +46,26 @@ struct EditorView: View {
                                   onBlankAfter: { editor.insertBlankPage(after: request.pageID) },
                                   onDismiss: { editor.spaceMenu = nil })
                 }
+
+                if let space = editor.activeSpace, !editor.isScrolling {
+                    SpaceControls(editor: editor, space: space)
+                        .transition(.opacity)
+                }
+
+                if let sel = editor.lassoSelection, let rect = sel.rootRect, !editor.isScrolling {
+                    LassoActionStrip(editor: editor, selection: sel, rect: rect, rootSize: geo.size)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                }
+
+                if let gap = editor.gapPlus {
+                    GapPlusView(request: gap, rootSize: geo.size,
+                                onPick: { editor.insertPage(after: gap.afterIndex, template: $0) },
+                                onDismiss: { editor.gapPlus = nil })
+                }
+
+                // Pocket (stickers drawer + floating stickers): above the canvas, below the AI layer.
+                PocketLayer(isDrawerOpen: $editor.pocketOpen,
+                            topInset: isBar ? EditorChrome.rowHeight(true) : EditorChrome.panelTop(false))
 
                 AIOverlay(controller: ai)
 
@@ -76,6 +82,10 @@ struct EditorView: View {
             .coordinateSpace(name: Self.rootSpace)
             .animation(Theme.Motion.fade, value: isDraggingToolbar)
             .animation(Theme.Motion.snappy, value: editor.spaceMenu)
+            .animation(Theme.Motion.snappy, value: editor.gapPlus)
+            .animation(Theme.Motion.smooth, value: editor.activeSidePanel)
+            .animation(Theme.Motion.snappy, value: editor.lassoSelection?.pageID)
+            .animation(Theme.Motion.fade, value: editor.activeSpace?.spaceID)
             .onAppear {
                 editor.rootOriginInWindow = geo.frame(in: .global).origin
                 editor.bind(ai: ai)
@@ -86,10 +96,12 @@ struct EditorView: View {
         }
         .background(Theme.Colors.canvas.ignoresSafeArea())
         .onChange(of: settings.toolbarDockRaw) { editor.applyTopInset() }
+        .onChange(of: settings.editorChromeStyleRaw) { updateTopInset() }
+        .onChange(of: prefs.pageToneRaw) { editor.applyPageTone() }
         .onPreferenceChange(BubbleWidthKey.self) { widths in
             if let w = widths["toolbar"], abs(w - toolbarLength) > 0.5, !isDraggingToolbar { toolbarLength = w }
         }
-        .onAppear { editor.topChromeInset = EditorChrome.top + EditorChrome.barHeight; editor.applyTopInset() }
+        .onAppear { updateTopInset() }
         .alert(Text("Rename notebook", tableName: "Editor"), isPresented: $isRenaming) {
             TextField(String(localized: "Notebook name", table: "Editor"), text: $renameText)
                 .accessibilityIdentifier("editorTitleField")
@@ -123,25 +135,110 @@ struct EditorView: View {
         }
     }
 
-    // MARK: Side bars (non-modal; one at a time; overlay the canvas edge)
+    /// Bar style: the page area starts below the solid bar (content never scrolls under it).
+    /// Floating style: pages run full height and scroll behind the slim row.
+    private func updateTopInset() {
+        editor.topChromeInset = isBar ? 0 : EditorChrome.rowTop(false) + EditorChrome.rowHeight(false)
+        editor.applyTopInset()
+    }
 
-    /// Thumbnails go on the leading edge, search on the trailing edge (AI history is drawn by
-    /// AIOverlay on the trailing edge). Each moves to the other edge to avoid a side-docked toolbar.
-    private var thumbnailsOnTrailing: Bool { settings.toolbarDock == .left }
-    private var searchOnTrailing: Bool { settings.toolbarDock != .right }
+    // MARK: Content: strip · panels (push) · canvas
+
+    private func content(size: CGSize, safeTop: CGFloat) -> some View {
+        // Floating style: the content ignores the safe area, so offsets below the row include it.
+        let panelTop = isBar ? 0 : safeTop + EditorChrome.panelTop(false)
+        let landscape = size.width > size.height
+        let strip = landscape && prefs.showsThumbnailStrip && editor.activeSidePanel != .thumbnails
+        return VStack(spacing: 0) {
+            if isBar { Color.clear.frame(height: EditorChrome.rowHeight(true)) }
+            HStack(spacing: 0) {
+                if strip {
+                    ThumbnailStrip(editor: editor)
+                        .padding(.top, panelTop)
+                        .ignoresSafeArea(.keyboard)
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                }
+                if let p = editor.activeSidePanel, !panelOnTrailing(p) { panelColumn(p, trailing: false, top: panelTop) }
+                canvasArea(top: panelTop)
+                if let p = editor.activeSidePanel, panelOnTrailing(p) { panelColumn(p, trailing: true, top: panelTop) }
+            }
+        }
+        .ignoresSafeArea(.container, edges: isBar ? [.bottom, .leading, .trailing] : .all)
+    }
+
+    private func canvasArea(top: CGFloat) -> some View {
+        ZStack {
+            EditorCanvasRepresentable(controller: editor)
+            PageScrubber(editor: editor, visible: editor.isScrolling)
+                .padding(.top, top + 8)
+                .padding(.bottom, 64)
+            VStack(spacing: 10) {
+                Spacer()
+                if let t = editor.toast {
+                    UndoToastView(toast: t) { editor.undoFromToast() }
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                if !editor.searchResults.isEmpty {
+                    SearchStepper(editor: editor)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .padding(.bottom, 24)
+            .animation(Theme.Motion.snappy, value: editor.toast)
+            .animation(Theme.Motion.snappy, value: editor.searchResults.isEmpty)
+            PagePill(current: editor.currentIndex + 1,
+                     total: editor.pageCount,
+                     isActive: editor.isScrolling,
+                     zoomPercent: editor.zoomPercent,
+                     isAtFit: editor.isAtFit,
+                     onFit: { editor.fitToWidth() }) { n in
+                guard n >= 1, n <= editor.pageCount else { return false }
+                editor.goToPage(n - 1)
+                return true
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            .padding(.trailing, 28)
+            .padding(.bottom, 24)
+            .opacity(ai.chipsVisible ? 0 : 1)
+            .allowsHitTesting(!ai.chipsVisible)
+            .animation(Theme.Motion.fade, value: ai.chipsVisible)
+        }
+        .clipped()
+        .ignoresSafeArea(.keyboard)
+    }
+
+    // MARK: Side panels (push the page; one at a time)
+
+    /// Thumbnails on the leading edge, search on the trailing edge (AI history is drawn by
+    /// AIOverlay on the trailing edge); each moves to the other edge to avoid a side-docked toolbar.
+    private func panelOnTrailing(_ p: EditorSidePanel) -> Bool {
+        switch p {
+        case .thumbnails: return settings.toolbarDock == .left
+        case .search: return settings.toolbarDock != .right
+        case .aiHistory: return true
+        }
+    }
 
     @ViewBuilder
-    private var sidePanel: some View {
-        switch editor.activeSidePanel {
-        case .thumbnails:
-            ThumbnailsPanel(editor: editor) { closePanel() }
-                .editorSidePanel(trailing: thumbnailsOnTrailing)
-        case .search:
-            SearchPanel(editor: editor) { closePanel() }
-                .editorSidePanel(trailing: searchOnTrailing)
-        case .aiHistory, .none:
-            EmptyView()
+    private func panelColumn(_ p: EditorSidePanel, trailing: Bool, top: CGFloat) -> some View {
+        Group {
+            switch p {
+            case .thumbnails:
+                ThumbnailsPanel(editor: editor, onClose: { closePanel() }, onAddPage: {
+                    editor.insertPage(after: max(editor.pageCount - 1, 0), template: prefs.lastTemplate)
+                })
+            case .search:
+                SearchPanel(editor: editor) { closePanel() }
+            case .aiHistory:
+                EmptyView()
+            }
         }
+        .padding(.top, top)
+        .background(Theme.Colors.surface)
+        .overlay(alignment: trailing ? .leading : .trailing) {
+            if p != .aiHistory { Rectangle().fill(Theme.Colors.rule).frame(width: Theme.Line.rule) }
+        }
+        .transition(.move(edge: trailing ? .trailing : .leading).combined(with: .opacity))
     }
 
     private func closePanel() {
@@ -151,56 +248,92 @@ struct EditorView: View {
     private func toggle(_ panel: EditorSidePanel) {
         endEditing()
         withAnimation(Theme.Motion.smooth) { editor.toggleSidePanel(panel) }
+        UISelectionFeedbackGenerator().selectionChanged()
     }
 
-    private var leadingPanelWidth: CGFloat {
-        switch editor.activeSidePanel {
-        case .thumbnails: return thumbnailsOnTrailing ? 0 : ThumbnailsPanel.width
-        case .search: return searchOnTrailing ? 0 : SearchPanel.width
-        default: return 0
-        }
-    }
-
-    private var trailingPanelWidth: CGFloat {
-        switch editor.activeSidePanel {
-        case .thumbnails: return thumbnailsOnTrailing ? ThumbnailsPanel.width : 0
-        case .search: return searchOnTrailing ? SearchPanel.width : 0
-        default: return 0
-        }
-    }
-
-    // MARK: Top row (one slim row: back · title · toolbar · actions; pages scroll underneath)
+    // MARK: Top row layout (shared by both styles; never wraps to a second row)
 
     private struct RowLayout {
         var compact: Bool          // thumbnails + AI history moved into the More menu
         var titleWidth: CGFloat    // 0 = title hidden
         var toolbarCenterX: CGFloat
-        var trailingWidth: CGFloat
     }
 
-    /// Everything stays in one row: first the title shrinks/hides, then less-used actions move
-    /// into the More menu (never a second row).
     private func rowLayout(_ size: CGSize) -> RowLayout {
         let m = EditorChrome.margin, gap: CGFloat = 8
-        let back = EditorChrome.barHeight
+        let back: CGFloat = isBar ? 44 : EditorChrome.rowHeight(false)
+        let full: CGFloat = isBar ? 5 * 44 : EditorChrome.trailingFull
+        let compactW: CGFloat = isBar ? 3 * 44 : EditorChrome.trailingCompact
         let toolbarInRow = (toolbarPreviewDock ?? settings.toolbarDock) == .top
         let tb = toolbarInRow ? toolbarLength : 0
         func extra(_ trailing: CGFloat) -> CGFloat { size.width - 2 * m - back - trailing - gap * 2 - tb }
         var compact = false
-        var trailing = EditorChrome.trailingFull
+        var trailing = full
         var e = extra(trailing)
-        if e < 0 {
+        if e < (isBar ? 60 : 0) {
             compact = true
-            trailing = EditorChrome.trailingCompact
+            trailing = compactW
             e = extra(trailing)
         }
-        let titleW: CGFloat = e >= 70 ? min(170, e - gap) : 0
+        let titleCap: CGFloat = isBar ? 120 : 170
+        let titleW: CGFloat = e >= 60 ? min(titleCap, e - gap) : 0
         let left = m + back + gap + (titleW > 0 ? titleW + gap : 0)
         let right = size.width - m - trailing - gap
-        return RowLayout(compact: compact, titleWidth: titleW, toolbarCenterX: (left + right) / 2, trailingWidth: trailing)
+        return RowLayout(compact: compact, titleWidth: titleW, toolbarCenterX: (left + right) / 2)
     }
 
-    private func topRow(size: CGSize) -> some View {
+    // MARK: Solid bar (default style)
+
+    private func solidBar(size: CGSize) -> some View {
+        let layout = rowLayout(size)
+        return VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button(action: close) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Theme.Colors.textPrimary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("backButton")
+                .accessibilityLabel(Text("Back", tableName: "Editor"))
+                if layout.titleWidth > 0 {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(editor.title)
+                            .font(Theme.Font.headline)
+                            .foregroundStyle(Theme.Colors.textPrimary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .accessibilityIdentifier("editorTitle")
+                        Text(verbatim: "\(editor.currentIndex + 1) / \(editor.pageCount)")
+                            .font(Theme.Font.eyebrow)
+                            .foregroundStyle(Theme.Colors.textTertiary)
+                    }
+                    .frame(maxWidth: layout.titleWidth, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { beginRename() }
+                    .accessibilityAddTraits(.isButton)
+                }
+                Spacer(minLength: 0)
+                actionButtons(compact: layout.compact)
+            }
+            .padding(.horizontal, EditorChrome.margin)
+            .frame(height: EditorChrome.rowHeight(true))
+            Spacer(minLength: 0)
+        }
+        .background(alignment: .top) {
+            Theme.Colors.bg
+                .frame(height: EditorChrome.rowHeight(true))
+                .ruleBelow()
+                .ignoresSafeArea(edges: .top)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    // MARK: Floating row (alternative style)
+
+    private func floatingRow(size: CGSize) -> some View {
         let layout = rowLayout(size)
         return HStack(alignment: .center, spacing: 8) {
             backButton
@@ -217,11 +350,14 @@ struct EditorView: View {
                     .accessibilityAddTraits(.isButton)
             }
             Spacer(minLength: 0)
-            actionsCapsule(compact: layout.compact)
+            actionButtons(compact: layout.compact)
+                .padding(2)
+                .frame(height: EditorChrome.rowHeight(false))
+                .editorBarChrome(radius: Theme.Radius.toolbar)
         }
-        .frame(height: EditorChrome.barHeight)
+        .frame(height: EditorChrome.rowHeight(false))
         .padding(.horizontal, EditorChrome.margin)
-        .padding(.top, EditorChrome.top)
+        .padding(.top, EditorChrome.rowTop(false))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
@@ -235,33 +371,38 @@ struct EditorView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(width: EditorChrome.barHeight, height: EditorChrome.barHeight)
-        .editorBarChrome(radius: EditorChrome.barHeight / 2)
+        .frame(width: EditorChrome.rowHeight(false), height: EditorChrome.rowHeight(false))
+        .editorBarChrome(radius: EditorChrome.rowHeight(false) / 2)
         .accessibilityIdentifier("backButton")
         .accessibilityLabel(Text("Back", tableName: "Editor"))
     }
 
-    private func actionsCapsule(compact: Bool) -> some View {
+    private func actionButtons(compact: Bool) -> some View {
         HStack(spacing: 0) {
-            BarIconButton(symbol: "magnifyingglass", id: "searchButton",
-                          label: Text("Search", tableName: "Editor")) {
-                toggle(.search)
-            }
             if !compact {
                 BarIconButton(symbol: "square.grid.2x2", id: "thumbnailsButton",
                               label: Text("Pages", tableName: "Editor")) {
                     toggle(.thumbnails)
                 }
+            }
+            BarIconButton(symbol: "magnifyingglass", id: "searchButton",
+                          label: Text("Search", tableName: "Editor")) {
+                toggle(.search)
+            }
+            if !compact {
                 BarIconButton(symbol: "bubble.left.and.text.bubble.right", id: "aiHistoryButton",
                               label: Text("AI history", tableName: "Editor"), tint: Theme.Colors.aiLine) {
                     toggle(.aiHistory)
                 }
             }
+            BarIconButton(symbol: "rectangle.on.rectangle.angled", id: "pocketButton",
+                          label: Text("Pocket", tableName: "Pocket"),
+                          tint: editor.pocketOpen ? Theme.Colors.accent : Theme.Colors.textSecondary) {
+                endEditing()
+                withAnimation(Theme.Motion.smooth) { editor.pocketOpen.toggle() }
+            }
             moreMenu(compact: compact)
         }
-        .padding(2)
-        .frame(height: EditorChrome.barHeight)
-        .editorBarChrome(radius: Theme.Radius.toolbar)
         .fixedSize()
     }
 
@@ -278,16 +419,46 @@ struct EditorView: View {
                 .accessibilityIdentifier("aiHistoryButton")
                 Divider()
             }
+            Button { editor.toggleBookmark() } label: {
+                Label { editor.isCurrentPageBookmarked ? Text("Remove bookmark", tableName: "Editor") : Text("Bookmark page", tableName: "Editor") }
+                    icon: { Image(systemName: editor.isCurrentPageBookmarked ? "bookmark.slash" : "bookmark") }
+            }
+            .accessibilityIdentifier("bookmarkPage")
             Button { beginRename() } label: {
                 Label { Text("Rename", tableName: "Editor") } icon: { Image(systemName: "pencil") }
             }
             .accessibilityIdentifier("renameNotebook")
             Button {
-                editor.insertBlankPageAfterCurrent()
+                editor.insertPage(after: editor.currentIndex, template: prefs.lastTemplate)
             } label: {
                 Label { Text("Insert blank page", tableName: "Editor") } icon: { Image(systemName: "doc.badge.plus") }
             }
             .accessibilityIdentifier("insertBlankPage")
+
+            Section {
+                Picker(selection: $prefs.pageToneRaw) {
+                    Text("Original", tableName: "Editor").tag(EditorPrefs.PageTone.original.rawValue)
+                    Text("Dim paper", tableName: "Editor").tag(EditorPrefs.PageTone.warm.rawValue)
+                    Text("Dark PDF", tableName: "Editor").tag(EditorPrefs.PageTone.dark.rawValue)
+                } label: {
+                    Label { Text("Page tone", tableName: "Editor") } icon: { Image(systemName: "circle.lefthalf.filled") }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("pageTonePicker")
+                Picker(selection: $settings.editorChromeStyleRaw) {
+                    Text("Bar", tableName: "Editor").tag(AppSettings.EditorChromeStyle.bar.rawValue)
+                    Text("Floating", tableName: "Editor").tag(AppSettings.EditorChromeStyle.floating.rawValue)
+                } label: {
+                    Label { Text("Top bar style", tableName: "Editor") } icon: { Image(systemName: "rectangle.topthird.inset.filled") }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("chromeStylePicker")
+                Toggle(isOn: $prefs.showsThumbnailStrip) {
+                    Label { Text("Thumbnail strip (landscape)", tableName: "Editor") } icon: { Image(systemName: "sidebar.left") }
+                }
+                .accessibilityIdentifier("thumbStripToggle")
+            }
+
             Toggle(isOn: $settings.useClassicInk) {
                 Label { Text("Classic pen (PencilKit)", tableName: "Editor") } icon: { Image(systemName: "pencil.and.scribble") }
             }
@@ -321,11 +492,11 @@ struct EditorView: View {
 
     // MARK: Toolbar placement
 
-    /// One toolbar view in every state (docked, dragging, morphing) so the drag gesture is never
-    /// interrupted; only its position and layout change.
+    /// One toolbar view in every state (docked, embedded in the bar, dragging, morphing) so the
+    /// drag gesture is never interrupted; only its position and layout change.
     private func toolbarCenter(_ size: CGSize) -> CGPoint {
-        let half = EditorChrome.barHeight / 2
-        let rowBottom = EditorChrome.top + EditorChrome.barHeight
+        let half = EditorChrome.rowHeight(isBar) / 2
+        let rowBottom = EditorChrome.rowTop(isBar) + EditorChrome.rowHeight(isBar)
         if let loc = toolbarDragLocation {
             // Grabber (leading end) stays under the finger.
             let horizontal = (toolbarPreviewDock ?? settings.toolbarDock) == .top
@@ -333,20 +504,21 @@ struct EditorView: View {
                 ? CGPoint(x: loc.x + toolbarLength / 2 - 11, y: loc.y)
                 : CGPoint(x: loc.x, y: loc.y + toolbarLength / 2 - 11)
         }
+        let sideY = rowBottom + (size.height - rowBottom) / 2
         switch settings.toolbarDock {
         case .top:
-            return CGPoint(x: rowLayout(size).toolbarCenterX, y: EditorChrome.top + half)
+            return CGPoint(x: rowLayout(size).toolbarCenterX, y: EditorChrome.rowTop(isBar) + half)
         case .left:
-            return CGPoint(x: EditorChrome.margin + half, y: rowBottom + (size.height - rowBottom) / 2)
+            return CGPoint(x: EditorChrome.margin + 24, y: sideY)
         case .right:
-            return CGPoint(x: size.width - EditorChrome.margin - half, y: rowBottom + (size.height - rowBottom) / 2)
+            return CGPoint(x: size.width - EditorChrome.margin - 24, y: sideY)
         }
     }
 
     private func toolbar(size: CGSize) -> some View {
         EditorToolbar(tools: editor.tools, editor: editor, ai: ai, settings: settings, rootSize: size,
                       dragLocation: $toolbarDragLocation, previewDock: $toolbarPreviewDock,
-                      isDragging: $isDraggingToolbar)
+                      isDragging: $isDraggingToolbar, embedded: isBar)
             .fixedSize()
             .background(GeometryReader { g in
                 Color.clear.preference(key: BubbleWidthKey.self, value: ["toolbar": max(g.size.width, g.size.height)])
@@ -405,17 +577,24 @@ func endEditing() {
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
 }
 
-/// Geometry of the single top row (points below the safe-area top).
+/// Geometry of the top chrome (points below the safe-area top).
 enum EditorChrome {
     static let margin: CGFloat = 12
     static let top: CGFloat = 10
-    /// 44 pt targets + 2 pt padding each side (back button, toolbar, actions capsule).
+    /// Floating row: 44 pt targets + 2 pt padding (back button, toolbar, actions capsule).
     static let barHeight: CGFloat = 48
-    /// Actions capsule widths: search, pages, AI history, more — or search + more when compact.
-    static let trailingFull: CGFloat = 4 * 44 + 4
-    static let trailingCompact: CGFloat = 2 * 44 + 4
-    /// Where side panels start (below the row).
-    static var panelTop: CGFloat { top + barHeight + 8 }
+    /// Solid bar height (bar style).
+    static let solidBarHeight: CGFloat = 56
+    /// Floating actions capsule widths: 4 icons, or search + more when compact.
+    static let trailingFull: CGFloat = 5 * 44 + 4
+    static let trailingCompact: CGFloat = 3 * 44 + 4
+
+    static func rowTop(_ bar: Bool) -> CGFloat { bar ? 0 : top }
+    static func rowHeight(_ bar: Bool) -> CGFloat { bar ? solidBarHeight : barHeight }
+    /// Where side panels start in floating style (below the row). In bar style they start at
+    /// the bar's bottom edge.
+    static func panelTop(_ bar: Bool) -> CGFloat { bar ? 0 : top + barHeight + 8 }
+    static var panelTop: CGFloat { panelTop(false) }
 }
 
 /// Measured widths of the top bubbles and the toolbar (keys "leading", "trailing", "toolbar").

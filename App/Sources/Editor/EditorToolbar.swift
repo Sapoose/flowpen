@@ -13,6 +13,8 @@ struct EditorToolbar: View {
     /// Dock the toolbar would snap to if released now (drives the live layout morph).
     @Binding var previewDock: AppSettings.ToolbarDock?
     @Binding var isDragging: Bool
+    /// Drawn inside the solid top bar (no own chrome) — bar style, docked top, not dragging.
+    var embedded: Bool = false
 
     /// Layout follows the preview dock while dragging, so the user sees what they'll get.
     private var effectiveDock: AppSettings.ToolbarDock { previewDock ?? settings.toolbarDock }
@@ -28,13 +30,19 @@ struct EditorToolbar: View {
             toolButton(.eraser)
             toolButton(.lasso)
             separator
+            presetInkwells
+            separator
             aiGroup
             separator
             undoButton
             redoButton
         }
         .padding(2)
-        .editorBarChrome(radius: Theme.Radius.toolbar)
+        .background {
+            if !(embedded && isHorizontal && !isDragging) {
+                Color.clear.editorBarChrome(radius: Theme.Radius.toolbar)
+            }
+        }
         .scaleEffect(isDragging ? 1.03 : 1)
         .animation(Theme.Motion.snappy, value: isDragging)
         .animation(Theme.Motion.smooth, value: effectiveDock)
@@ -167,10 +175,14 @@ struct EditorToolbar: View {
                     let stack = isHorizontal ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
                     stack {
                         icon
+                        // Ink drop: the dot refills with the new colour (calm 120 ms spring).
                         Circle()
                             .fill(dot)
                             .overlay(Circle().strokeBorder(Theme.Colors.surfaceRaised, lineWidth: 1))
                             .frame(width: 5, height: 5)
+                            .id(dot.description)
+                            .transition(.scale(scale: 0.2).combined(with: .opacity))
+                            .animation(Theme.Motion.snappy, value: dot.description)
                     }
                 } else {
                     icon
@@ -194,6 +206,40 @@ struct EditorToolbar: View {
     // MARK: AI (solid AI accent, never a gradient)
 
     /// The two AI buttons grouped on a soft AI plate (horizontal when top-docked, vertical on the sides).
+    /// 3 favourite pens/highlighters: tap = switch, long-press = save the current tool there.
+    private var presetInkwells: some View {
+        let layout = isHorizontal ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+        return layout {
+            ForEach(0..<tools.presets.count, id: \.self) { i in
+                let p = tools.presets[i]
+                let active = tools.isPresetActive(i)
+                ZStack {
+                    if p.isHighlighter {
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(Color(uiColor: p.color))
+                            .frame(width: 20, height: 12)
+                    } else {
+                        Circle()
+                            .fill(Color(uiColor: p.color))
+                            .frame(width: 10 + CGFloat(p.widthIndex) * 2.5, height: 10 + CGFloat(p.widthIndex) * 2.5)
+                    }
+                    Circle()
+                        .strokeBorder(active ? Theme.Colors.ruleStrong : Color.clear, lineWidth: 1.5)
+                        .frame(width: 28, height: 28)
+                }
+                .frame(width: 36, height: Theme.Size.hitTarget)
+                .contentShape(Rectangle())
+                .onTapGesture { tools.applyPreset(i) }
+                .onLongPressGesture(minimumDuration: 0.5) { tools.savePreset(i) }
+                .animation(Theme.Motion.snappy, value: active)
+                .accessibilityElement()
+                .accessibilityIdentifier("preset-\(i)")
+                .accessibilityLabel(Text("Preset \(i + 1)", tableName: "Editor"))
+                .accessibilityAddTraits(.isButton)
+            }
+        }
+    }
+
     private var aiGroup: some View {
         let layout = isHorizontal ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
         return layout {
@@ -288,6 +334,7 @@ struct EditorToolbar: View {
 /// Dashed outlines shown while the toolbar is dragged.
 struct DockTargets: View {
     let size: CGSize
+    var topY: CGFloat = EditorChrome.top + EditorChrome.barHeight / 2
 
     static func anchors(in size: CGSize) -> [(AppSettings.ToolbarDock, CGPoint)] {
         [
@@ -302,7 +349,7 @@ struct DockTargets: View {
         let verticalLength = min(560, size.height - 200)
         ZStack {
             target.frame(width: horizontalLength, height: EditorChrome.barHeight)
-                .position(x: size.width / 2, y: EditorChrome.top + EditorChrome.barHeight / 2)
+                .position(x: size.width / 2, y: topY)
             target.frame(width: 56, height: verticalLength)
                 .position(x: 12 + 28, y: size.height / 2)
             target.frame(width: 56, height: verticalLength)
@@ -324,40 +371,114 @@ struct ToolOptionsView: View {
     let tool: EditorTool
     @ObservedObject var tools: EditorToolState
     @ObservedObject var settings: AppSettings
+    @State private var customColor: Color = .black
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             switch tool {
             case .pen: penOptions
             case .highlighter: highlighterOptions
             case .eraser: eraserOptions
+            case .lasso: lassoOptions
             default: EmptyView()
             }
         }
         .padding(12)
+        .frame(width: 300)
         .background(Theme.Colors.surfaceRaised)
     }
 
+    private func header(_ title: Text, trailing: String? = nil) -> some View {
+        HStack {
+            title.font(Theme.Font.eyebrow).textCase(.uppercase).tracking(0.8)
+                .foregroundStyle(Theme.Colors.textTertiary)
+            Spacer()
+            if let trailing {
+                Text(verbatim: trailing).font(Theme.Font.eyebrow).foregroundStyle(Theme.Colors.textTertiary)
+            }
+        }
+    }
+
+    // MARK: Pen
+
     private var penOptions: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
+            header(Text("Pen", tableName: "Editor"), trailing: String(format: "%.1f PT", tools.penInkWidth))
+            StrokePreview(tool: tools.penType.inkTool, color: tools.penColor, width: tools.penInkWidth)
+                .frame(height: 44)
+                .background(Theme.Colors.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.Colors.rule, lineWidth: 1))
+                .accessibilityIdentifier("penPreview")
+            HStack(spacing: 6) {
                 ForEach(Theme.Ink.pens.indices, id: \.self) { i in
                     swatch(Color(uiColor: Theme.Ink.pens[i]), selected: tools.penColorIndex == i) {
                         tools.penColorIndex = i
                     }
                     .accessibilityIdentifier("penColor-\(i)")
                 }
+                // "+": custom colour (system picker opens inside the popover).
+                ColorPicker(selection: Binding(
+                    get: { Color(uiColor: InkColor(rgba: tools.penCustomRGBA).uiColor) },
+                    set: { c in tools.penCustomRGBA = InkColor(UIColor(c)).rgba; tools.penColorIndex = -1 }
+                ), supportsOpacity: false) { EmptyView() }
+                .labelsHidden()
+                .frame(width: 38, height: 38)
+                .overlay(Circle().strokeBorder(tools.penColorIndex == -1 ? Theme.Colors.ruleStrong : Color.clear, lineWidth: 2).frame(width: 38, height: 38))
+                .accessibilityIdentifier("penCustomColor")
             }
             Hairline()
-            widthRow(widths: Theme.Ink.penWidths, selected: tools.penWidthIndex, idPrefix: "penWidth",
-                     sample: { w in Capsule().fill(Theme.Colors.textPrimary).frame(width: 26, height: max(w, 1.5)) }) {
-                tools.penWidthIndex = $0
+            HStack(spacing: 4) {
+                ForEach(EditorToolState.inkPenWidths.indices, id: \.self) { i in
+                    let w = EditorToolState.inkPenWidths[i]
+                    Button { tools.penWidthIndex = i } label: {
+                        Circle().fill(Theme.Colors.textPrimary)
+                            .frame(width: 3 + w * 1.6, height: 3 + w * 1.6)
+                            .frame(width: 46, height: 32)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(tools.penWidthIndex == i ? Theme.Colors.accentSoft : Color.clear))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(tools.penWidthIndex == i ? Theme.Colors.ruleStrong : Color.clear, lineWidth: 1))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("penWidth-\(i)")
+                }
+            }
+            Picker(selection: $tools.penType) {
+                Text("Fountain", tableName: "Editor").tag(EditorToolState.PenType.fountain)
+                Text("Ballpoint", tableName: "Editor").tag(EditorToolState.PenType.ballpoint)
+                Text("Pencil", tableName: "Editor").tag(EditorToolState.PenType.pencil)
+            } label: { Text("Pen type", tableName: "Editor") }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("penType")
+            Hairline()
+            saveToPresets
+        }
+    }
+
+    private var saveToPresets: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "bookmark").foregroundStyle(Theme.Colors.textSecondary)
+            Text("Save to presets", tableName: "Editor").font(Theme.Font.callout).foregroundStyle(Theme.Colors.textPrimary)
+            Spacer()
+            ForEach(0..<3, id: \.self) { i in
+                Button { tools.savePreset(i) } label: {
+                    Text(verbatim: "\(i + 1)")
+                        .font(Theme.Font.number)
+                        .frame(width: 30, height: 30)
+                        .background(Theme.Colors.surfaceSunken, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("savePreset-\(i)")
             }
         }
     }
 
+    // MARK: Highlighter
+
     private var highlighterOptions: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
+            header(Text("Highlighter", tableName: "Editor"))
             HStack(spacing: 10) {
                 ForEach(Theme.Ink.highlighters.indices, id: \.self) { i in
                     let selected = tools.highlighterColorIndex == i
@@ -375,7 +496,7 @@ struct ToolOptionsView: View {
                                     .strokeBorder(selected ? Theme.Colors.ruleStrong : Color.clear, lineWidth: 2)
                                     .padding(-4)
                             )
-                            .frame(width: 40, height: 32)
+                            .frame(width: 44, height: 32)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -384,48 +505,92 @@ struct ToolOptionsView: View {
                 }
             }
             Hairline()
-            widthRow(widths: Theme.Ink.highlighterWidths, selected: tools.highlighterWidthIndex, idPrefix: "hlWidth",
-                     sample: { w in
-                         RoundedRectangle(cornerRadius: 2)
-                             .fill(Color(uiColor: tools.highlighterColor).opacity(0.6))
-                             .frame(width: 26, height: w * 0.4)
-                     }) {
-                tools.highlighterWidthIndex = $0
+            HStack(spacing: 6) {
+                ForEach(EditorToolState.inkHighlighterWidths.indices, id: \.self) { i in
+                    Button { tools.highlighterWidthIndex = i } label: {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(Color(uiColor: tools.highlighterColor).opacity(0.6))
+                            .frame(width: 30, height: EditorToolState.inkHighlighterWidths[i] * 0.45)
+                            .frame(width: 60, height: 30)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(tools.highlighterWidthIndex == i ? Theme.Colors.accentSoft : Color.clear))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(tools.highlighterWidthIndex == i ? Theme.Colors.ruleStrong : Color.clear, lineWidth: 1))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("hlWidth-\(i)")
+                }
             }
+            Hairline()
+            Toggle(isOn: $tools.snapHighlighterToText) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Snap to text", tableName: "Editor").font(Theme.Font.callout)
+                    Text("Straightens onto the text line", tableName: "Editor").font(Theme.Font.footnote).foregroundStyle(Theme.Colors.textTertiary)
+                }
+            }
+            .tint(Theme.Colors.accent)
+            .accessibilityIdentifier("hlSnapToggle")
+            saveToPresets
         }
     }
 
+    // MARK: Eraser
+
     private var eraserOptions: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
+            header(Text("Eraser", tableName: "Editor"))
             Picker(selection: $tools.eraserMode) {
-                Label { Text("Partial", tableName: "Editor") } icon: { Image(systemName: "eraser") }
-                    .tag(EditorToolState.EraserMode.partial)
-                Label { Text("Stroke", tableName: "Editor") } icon: { Image(systemName: "eraser.line.dashed") }
-                    .tag(EditorToolState.EraserMode.stroke)
+                Text("Partial", tableName: "Editor").tag(EditorToolState.EraserMode.partial)
+                Text("Stroke", tableName: "Editor").tag(EditorToolState.EraserMode.stroke)
+                Text("Highlight", tableName: "Editor").tag(EditorToolState.EraserMode.highlighter)
             } label: {
                 Text("Eraser mode", tableName: "Editor")
             }
             .pickerStyle(.segmented)
-            .frame(width: 240)
             .accessibilityIdentifier("eraserMode")
+            Text(eraserHint, tableName: "Editor").font(Theme.Font.footnote).foregroundStyle(Theme.Colors.textTertiary)
             Hairline()
             Toggle(isOn: $settings.autoReturnToPen) {
                 Text("Return to pen", tableName: "Editor").font(Theme.Font.callout)
             }
             .tint(Theme.Colors.accent)
-            .frame(width: 240)
             .accessibilityIdentifier("autoReturnToggle")
+        }
+    }
+
+    private var eraserHint: LocalizedStringKey {
+        switch tools.eraserMode {
+        case .partial: return "Erases only where the Pencil passes"
+        case .stroke: return "Removes whole strokes"
+        case .highlighter: return "Removes highlighter only; pen ink stays"
+        }
+    }
+
+    // MARK: Lasso
+
+    private var lassoOptions: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            header(Text("Lasso", tableName: "Editor"))
+            Picker(selection: $tools.lassoFilter) {
+                Text("All", tableName: "Editor").tag(EditorToolState.LassoFilter.all)
+                Text("Handwriting", tableName: "Editor").tag(EditorToolState.LassoFilter.ink)
+                Text("Highlights", tableName: "Editor").tag(EditorToolState.LassoFilter.highlighter)
+            } label: { Text("Selects", tableName: "Editor") }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("lassoFilter")
+            Text("A straight drag selects a rectangle.", tableName: "Editor")
+                .font(Theme.Font.footnote).foregroundStyle(Theme.Colors.textTertiary)
         }
     }
 
     private func swatch(_ color: Color, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             ZStack {
-                Circle().fill(color).frame(width: 30, height: 30)
+                Circle().fill(color).frame(width: 28, height: 28)
                 if selected {
-                    // 2 pt surfaceRaised gap, then a 2 pt ruleStrong ring outside it.
-                    Circle().strokeBorder(Theme.Colors.surfaceRaised, lineWidth: 2).frame(width: 34, height: 34)
-                    Circle().strokeBorder(Theme.Colors.ruleStrong, lineWidth: 2).frame(width: 38, height: 38)
+                    Circle().strokeBorder(Theme.Colors.surfaceRaised, lineWidth: 2).frame(width: 32, height: 32)
+                    Circle().strokeBorder(Theme.Colors.ruleStrong, lineWidth: 2).frame(width: 36, height: 36)
                 }
             }
             .frame(width: 38, height: 38)
@@ -434,29 +599,29 @@ struct ToolOptionsView: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
+}
 
-    private func widthRow<S: View>(widths: [CGFloat], selected: Int, idPrefix: String,
-                                   @ViewBuilder sample: @escaping (CGFloat) -> S,
-                                   onSelect: @escaping (Int) -> Void) -> some View {
-        HStack(spacing: 6) {
-            ForEach(widths.indices, id: \.self) { i in
-                Button { onSelect(i) } label: {
-                    sample(widths[i])
-                        .frame(width: 40, height: 28)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(selected == i ? Theme.Colors.accentSoft : Color.clear)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(selected == i ? Theme.Colors.ruleStrong : Color.clear, lineWidth: 1)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("\(idPrefix)-\(i)")
-                .accessibilityAddTraits(selected == i ? .isSelected : [])
+/// Live sample stroke ("f(x) = 0"-like wave) drawn with the engine's own outline code.
+struct StrokePreview: View {
+    let tool: InkTool
+    let color: UIColor
+    let width: Double
+
+    var body: some View {
+        Canvas { ctx, size in
+            let w = Double(size.width), h = Double(size.height)
+            var pts: [InkPoint] = []
+            for i in 0..<60 {
+                let t = Double(i) / 59
+                pts.append(InkPoint(x: 16 + t * (w - 32), y: h / 2 + sin(t * .pi * 3) * h * 0.22,
+                                    pressure: 0.3 + 0.5 * sin(t * .pi), time: t * 0.6))
             }
+            var o = InkStrokeOptions.forTool(tool, width: width)
+            o.last = true
+            let path = InkRenderer.outlinePath(PerfectFreehand.stroke(pts, options: o))
+            let c = InkRenderer.uiColor(InkColor(color), tool: tool, darkPage: false)
+            ctx.fill(Path(path), with: .color(Color(uiColor: c)))
         }
+        .animation(Theme.Motion.snappy, value: width)
     }
 }

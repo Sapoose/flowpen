@@ -12,11 +12,30 @@ import UIKit
 ///     <uuid>/ai/threads.json          [AIThread]
 ///     <uuid>/ai/<file>.jpg            crops sent to the AI
 ///     <uuid>/cover.jpg                first-page thumbnail for the library tile
+///     <uuid>/blank.marker             (blank notebooks only) file content = PaperStyle raw value
+///
+/// v2 additions (all optional / additive, old files still decode):
+///   Notebook.favorite, Notebook.deletedAt        ("Recently Deleted": `notebooks` = active, `trashed` = deleted)
+///   NotebookMeta.paperStyle / pageStyles          paper template of blank pages (see `PaperStyle` in Models.swift:
+///                                                 the EDITOR draws lined/grid/dotted/cornell/graph behind the ink;
+///                                                 effective style = `meta.style(for: pageID)`; new pages inserted after
+///                                                 a blank page should copy `pageStyles[prevPage]` into their own entry)
 @MainActor
 final class LibraryStore: ObservableObject {
     static let shared = LibraryStore()
 
+    /// Active notebooks (not in the trash), most recently opened first.
     @Published private(set) var notebooks: [Notebook] = []
+    /// "Recently Deleted" (30 days), most recently deleted first.
+    @Published private(set) var trashed: [Notebook] = []
+    /// Everything in index.json.
+    private var all: [Notebook] = [] {
+        didSet {
+            notebooks = all.filter { $0.deletedAt == nil }
+            trashed = all.filter { $0.deletedAt != nil }.sorted { ($0.deletedAt ?? .distantPast) > ($1.deletedAt ?? .distantPast) }
+        }
+    }
+    static let trashDays = 30
 
     let root: URL
     private let fm = FileManager.default
@@ -27,6 +46,7 @@ final class LibraryStore: ObservableObject {
         self.root = base
         try? fm.createDirectory(at: base, withIntermediateDirectories: true)
         load()
+        purgeExpiredTrash()
     }
 
     // MARK: Paths
@@ -44,16 +64,16 @@ final class LibraryStore: ObservableObject {
     private func load() {
         guard let data = try? Data(contentsOf: indexURL),
               let list = try? JSONDecoder.flowpen.decode([Notebook].self, from: data) else { return }
-        notebooks = list.sorted { $0.openedAt > $1.openedAt }
+        all = list.sorted { $0.openedAt > $1.openedAt }
     }
 
     private func saveIndex() {
-        guard let data = try? JSONEncoder.flowpen.encode(notebooks) else { return }
+        guard let data = try? JSONEncoder.flowpen.encode(all) else { return }
         try? data.write(to: indexURL, options: .atomic)
     }
 
     var folders: [String] {
-        Array(Set(notebooks.compactMap { $0.folder })).sorted()
+        Array(Set(all.compactMap { $0.deletedAt == nil ? $0.folder : nil })).sorted()
     }
 
     // MARK: Import
@@ -88,17 +108,24 @@ final class LibraryStore: ObservableObject {
         return register(id: id, url: url, title: title, folder: folder, pageCount: count)
     }
 
-    /// Creates a notebook with one blank A4 portrait page (595 x 842). Cheap enough for the main thread.
+    /// Creates a notebook of blank pages (default: one A4 portrait page, 595 x 842). Cheap, main-thread safe.
+    /// `paper` is stored in meta.paperStyle (and in blank.marker for the library tile); `size` is the page size in points.
     @discardableResult
-    func createBlankNotebook(title: String, folder: String? = nil) throws -> Notebook {
+    func createBlankNotebook(title: String, folder: String? = nil,
+                             paper: PaperStyle = .blank,
+                             size: CGSize = CGSize(width: 595, height: 842),
+                             pageCount: Int = 1,
+                             color: Theme.TileColor? = nil,
+                             symbol: String? = nil) throws -> Notebook {
         let id = UUID()
         let dir = self.folder(for: id)
+        let count = max(1, min(pageCount, 200))
         do {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             try fm.createDirectory(at: inkFolder(for: id), withIntermediateDirectories: true)
             try fm.createDirectory(at: aiFolder(for: id), withIntermediateDirectories: true)
 
-            let bounds = CGRect(x: 0, y: 0, width: 595, height: 842)
+            let bounds = CGRect(origin: .zero, size: size)
             let pdf = UIGraphicsPDFRenderer(bounds: bounds).pdfData { ctx in
                 ctx.beginPage()
                 UIColor.white.setFill()
@@ -106,19 +133,48 @@ final class LibraryStore: ObservableObject {
             }
             try pdf.write(to: pdfURL(for: id), options: .atomic)
 
-            let meta = NotebookMeta(pages: [PageRef(id: UUID(), kind: .blank(width: 595, height: 842))], lastPageID: nil)
+            let pages = (0..<count).map { _ in PageRef(id: UUID(), kind: .blank(width: Double(size.width), height: Double(size.height))) }
+            var meta = NotebookMeta(pages: pages, lastPageID: nil)
+            if paper != .blank { meta.paperStyle = paper.rawValue }
             let data = try JSONEncoder.flowpen.encode(meta)
             try data.write(to: metaURL(for: id).appendingPathExtension("bak"), options: .atomic)
             try data.write(to: metaURL(for: id), options: .atomic)
-            // Marker: the library draws an intentional dot-grid tile instead of a page thumbnail.
-            try Data().write(to: dir.appendingPathComponent("blank.marker"), options: .atomic)
+            // Marker: the library draws an intentional paper tile instead of a page thumbnail.
+            try Data(paper.rawValue.utf8).write(to: dir.appendingPathComponent("blank.marker"), options: .atomic)
         } catch {
             try? fm.removeItem(at: dir)
             throw error
         }
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return register(id: id, url: pdfURL(for: id), title: name.isEmpty ? "Untitled" : name,
-                        folder: folder, pageCount: 1)
+        var nb = register(id: id, url: pdfURL(for: id), title: name.isEmpty ? "Untitled" : name,
+                          folder: folder, pageCount: count)
+        if color != nil || symbol != nil {
+            if let color { nb.color = color }
+            if let symbol { nb.symbol = symbol }
+            update(nb)
+        }
+        return nb
+    }
+
+    /// Copies a notebook (PDF, meta, ink, AI history) into a new one. Heavy copy runs off the main thread.
+    @discardableResult
+    func duplicate(_ id: UUID, title: String) async throws -> Notebook {
+        guard let src = all.first(where: { $0.id == id }) else { throw ImportError.unreadable }
+        let newID = UUID()
+        let from = folder(for: id), to = folder(for: newID)
+        try await Task.detached(priority: .userInitiated) {
+            try FileManager.default.copyItem(at: from, to: to)
+        }.value
+        var nb = src
+        nb.id = newID
+        nb.title = title
+        nb.createdAt = Date()
+        nb.openedAt = Date()
+        nb.favorite = nil
+        nb.deletedAt = nil
+        all.insert(nb, at: 0)
+        saveIndex()
+        return nb
     }
 
     private func register(id: UUID, url: URL, title: String?, folder: String?, pageCount: Int) -> Notebook {
@@ -129,7 +185,7 @@ final class LibraryStore: ObservableObject {
                           symbol: Theme.tileSymbols[0],
                           folder: folder, createdAt: Date(), openedAt: Date(),
                           pageCount: pageCount)
-        notebooks.insert(nb, at: 0)
+        all.insert(nb, at: 0)
         saveIndex()
         return nb
     }
@@ -171,22 +227,59 @@ final class LibraryStore: ObservableObject {
     // MARK: Edit
 
     func update(_ nb: Notebook) {
-        guard let i = notebooks.firstIndex(where: { $0.id == nb.id }) else { return }
-        notebooks[i] = nb
+        guard let i = all.firstIndex(where: { $0.id == nb.id }) else { return }
+        all[i] = nb
         saveIndex()
     }
 
     func markOpened(_ id: UUID) {
-        guard let i = notebooks.firstIndex(where: { $0.id == id }) else { return }
-        notebooks[i].openedAt = Date()
-        notebooks.sort { $0.openedAt > $1.openedAt }
+        guard let i = all.firstIndex(where: { $0.id == id }) else { return }
+        all[i].openedAt = Date()
+        all.sort { $0.openedAt > $1.openedAt }
         saveIndex()
     }
 
+    /// Permanently deletes a notebook and its folder.
     func delete(_ id: UUID) {
-        notebooks.removeAll { $0.id == id }
+        all.removeAll { $0.id == id }
         saveIndex()
         try? fm.removeItem(at: folder(for: id))
+    }
+
+    // MARK: Recently Deleted
+
+    /// Moves to "Recently Deleted" (restorable for `trashDays` days).
+    func moveToTrash(_ id: UUID) {
+        guard let i = all.firstIndex(where: { $0.id == id }) else { return }
+        all[i].deletedAt = Date()
+        saveIndex()
+    }
+
+    func restore(_ id: UUID) {
+        guard let i = all.firstIndex(where: { $0.id == id }) else { return }
+        all[i].deletedAt = nil
+        saveIndex()
+    }
+
+    func emptyTrash() {
+        for nb in trashed { try? fm.removeItem(at: folder(for: nb.id)) }
+        all.removeAll { $0.deletedAt != nil }
+        saveIndex()
+    }
+
+    func purgeExpiredTrash() {
+        let limit = Date().addingTimeInterval(-Double(Self.trashDays) * 86_400)
+        let expired = all.filter { ($0.deletedAt ?? .distantFuture) < limit }
+        guard !expired.isEmpty else { return }
+        for nb in expired { try? fm.removeItem(at: folder(for: nb.id)) }
+        all.removeAll { nb in expired.contains { $0.id == nb.id } }
+        saveIndex()
+    }
+
+    func setFavorite(_ value: Bool, for id: UUID) {
+        guard let i = all.firstIndex(where: { $0.id == id }) else { return }
+        all[i].favorite = value ? true : nil
+        saveIndex()
     }
 
     // MARK: Meta
@@ -211,8 +304,8 @@ final class LibraryStore: ObservableObject {
         let data = try JSONEncoder.flowpen.encode(meta)
         try data.write(to: metaURL(for: id).appendingPathExtension("bak"), options: .atomic)
         try data.write(to: metaURL(for: id), options: .atomic)
-        if let i = notebooks.firstIndex(where: { $0.id == id }), notebooks[i].pageCount != meta.pages.count {
-            notebooks[i].pageCount = meta.pages.count
+        if let i = all.firstIndex(where: { $0.id == id }), all[i].pageCount != meta.pages.count {
+            all[i].pageCount = meta.pages.count
             saveIndex()
         }
     }

@@ -215,6 +215,29 @@ enum SamplePDF {
         img.draw(in: CGRect(x: margin, y: 80, width: size.width, height: size.height))
     }
 
+    /// A short, differently titled handout so library previews are distinguishable in screenshots.
+    static func makeVariant(title: String, subtitle: String, text: String, pages: Int) -> URL {
+        let name = title.replacingOccurrences(of: " ", with: "-")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(name)-\(UUID().uuidString.prefix(6)).pdf")
+        let format = UIGraphicsPDFRendererFormat()
+        format.documentInfo = [kCGPDFContextTitle as String: title]
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: pageSize), format: format)
+        try? renderer.writePDF(to: url) { ctx in
+            begin(ctx)
+            NSAttributedString(string: title, attributes: [
+                .font: UIFont.systemFont(ofSize: 40, weight: .bold), .foregroundColor: UIColor.black])
+                .draw(in: CGRect(x: margin, y: 240, width: pageSize.width - 2 * margin, height: 120))
+            NSAttributedString(string: subtitle, attributes: [
+                .font: UIFont.systemFont(ofSize: 17), .foregroundColor: UIColor.darkGray])
+                .draw(at: CGPoint(x: margin, y: 372))
+            footer(1)
+            for n in 2...max(2, pages) {
+                textPage(ctx, number: n, heading: "\(n - 1). " + title, body: text + "\n\n" + text)
+            }
+        }
+        return url
+    }
+
     // MARK: Content
 
     private static let questionsA: [(String, [String])] = [

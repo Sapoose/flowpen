@@ -16,7 +16,7 @@ struct SpacedLayout {
     init(base: CGRect, spaces: [InsertedSpace]) {
         self.base = base
         self.spaces = spaces
-            .map { InsertedSpace(id: $0.id, y: min(max($0.y, 0), Double(base.height)), height: max($0.height, 1)) }
+            .map { InsertedSpace(id: $0.id, y: min(max($0.y, 0), Double(base.height)), height: max($0.height, 1), paper: $0.paper) }
             .sorted { $0.y < $1.y }
     }
 
@@ -76,20 +76,15 @@ struct SpacedLayout {
             if k < spaces.count { above += CGFloat(spaces[k].height) }
         }
 
-        // Blank paper with a faint dot grid inside the spaces.
-        ctx.setFillColor(UIColor(red: 0x1B / 255, green: 0x19 / 255, blue: 0x15 / 255, alpha: 0.10).cgColor)
-        let pitch: CGFloat = 24, dot: CGFloat = 1.4
-        for (_, r) in spaceRects {
-            let rect = CGRect(x: 0, y: H - r.maxY, width: W, height: r.height)
-            var y = rect.minY + pitch / 2
-            while y < rect.maxY {
-                var x = rect.minX + pitch / 2
-                while x < rect.maxX {
-                    ctx.fillEllipse(in: CGRect(x: x - dot / 2, y: y - dot / 2, width: dot, height: dot))
-                    x += pitch
-                }
-                y += pitch
-            }
+        // Blank paper with the space's template (dotted by default), top-left template space.
+        for (space, r) in spaceRects {
+            let style = PaperStyle(rawValue: space.paper ?? "") ?? .dotted
+            ctx.saveGState()
+            ctx.clip(to: CGRect(x: 0, y: H - r.maxY, width: W, height: r.height))
+            ctx.translateBy(x: 0, y: H - r.minY)
+            ctx.scaleBy(x: 1, y: -1)
+            style.draw(in: ctx, size: CGSize(width: W, height: r.height))
+            ctx.restoreGState()
         }
         ctx.restoreGState()
     }

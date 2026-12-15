@@ -11,6 +11,7 @@ extension EditorController {
     func inkCommitted(_ view: InkPageView, old: InkDrawing, new: InkDrawing) {
         markInkChanged(view.pageID)
         registerInkUndo(view, restore: old, redo: new)
+        if new.pointCount < old.pointCount { showToast(.erased) }   // erase / delete: offer Undo
     }
 
     private func markInkChanged(_ id: UUID) {
@@ -109,7 +110,9 @@ extension EditorController {
         let ref = meta.pages[idx]
         let oldDrawing = currentDrawing(for: ref.id)
         let height = displayedSize(pages[idx]).height
-        let y = min(max(request.overlayY, 0), height)
+        // Snap to the nearest gap between text lines so a line is never cut in half.
+        let pageWidth = displayedSize(pages[idx]).width
+        let y = min(max(snappedSpaceLine(request.overlayY, on: request.pageID, pageWidth: pageWidth), 0), height)
         let h = size.height
         let newKind: PageRef.Kind
         var spaceID: UUID?
@@ -140,6 +143,10 @@ extension EditorController {
                       undoKind: ref.kind, undoDrawing: oldDrawing,
                       actionName: String(localized: "Insert space", table: "Editor"))
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if let spaceID {
+            let pid = ref.id
+            DispatchQueue.main.async { [weak self] in self?.activateSpace(pageID: pid, spaceID: spaceID) }
+        }
     }
 
     /// Long-press "Remove space": asks first if the space contains ink.
@@ -176,6 +183,7 @@ extension EditorController {
                       undoKind: ref.kind, undoDrawing: oldDrawing,
                       actionName: String(localized: "Remove space", table: "Editor"))
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        showToast(.spaceRemoved)
     }
 
     /// Replaces one page's kind + ink in place (same page id, so AI threads stay anchored)

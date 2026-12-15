@@ -102,25 +102,26 @@ enum AIQuickAction: String, CaseIterable, Identifiable {
 
 /// Canned follow-ups under an answer.
 enum AIFollowup: String, CaseIterable, Identifiable {
-    case more, simpler, next, method
+    // Fixed pedagogical intents shown after the model's own "NEXT" suggestions.
+    case why, similar, simpler, more
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .more: return AIL.a("Explain more")
+        case .why: return AIL.a("Why?")
+        case .similar: return AIL.a("Similar question")
         case .simpler: return AIL.a("Simpler")
-        case .next: return AIL.a("Next step")
-        case .method: return AIL.a("Another method")
+        case .more: return AIL.a("Explain more")
         }
     }
 
     /// What is sent to the model as the follow-up question.
     var prompt: String {
         switch self {
-        case .more: return "Explain that in more detail."
+        case .why: return "Why does that work? Explain the reasoning behind it."
+        case .similar: return "Give me one similar practice question; put the answer under a heading so I can try first."
         case .simpler: return "Explain that more simply, please."
-        case .next: return "What is the next step?"
-        case .method: return "Show me another method for this."
+        case .more: return "Explain that in more detail."
         }
     }
 }
@@ -162,6 +163,7 @@ enum AIAnswerText {
         var s = md.replacingOccurrences(of: "\r\n", with: "\n")
         let rules: [(String, String)] = [
             ("```graph[\\s\\S]*?```\\n?", ""),                 // graph JSON is not text
+            ("```check[\\s\\S]*?```\\n?", ""),                 // line-check JSON is not text
             ("(?m)^[ \\t]*```[^\\n]*\\n", ""),                   // code fences (keep code)
             ("(?m)^[ \\t]*```[ \\t]*$", ""),
             ("\\$\\$\\s*([\\s\\S]+?)\\s*\\$\\$", "\n    $1\n"),   // display math: own indented line

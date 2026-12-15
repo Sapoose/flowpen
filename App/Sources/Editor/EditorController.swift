@@ -43,6 +43,42 @@ enum EditorSidePanel: String {
     case search, thumbnails, aiHistory
 }
 
+/// Short bottom toast after destructive actions / gesture undo.
+enum EditorToast: Equatable {
+    case erased, spaceRemoved, undone, redone, savedToPocket
+    var undoable: Bool { self == .erased || self == .spaceRemoved }
+}
+
+/// "+" shown in the gap between two pages (insert a page with a template).
+struct GapPlusRequest: Identifiable, Equatable {
+    let id = UUID()
+    /// Insert after this page index.
+    let afterIndex: Int
+    /// Position in the EditorView root coordinate space.
+    let point: CGPoint
+}
+
+/// Current lasso selection (drives the action strip).
+struct LassoSelection: Equatable {
+    let pageID: UUID
+    /// Selection bounds in page overlay coordinates.
+    let pageRect: CGRect
+    /// Same rect in the EditorView root space (nil when off screen).
+    var rootRect: CGRect?
+}
+
+/// Solution space whose controls (paper picker, resize handle) are shown.
+struct ActiveSpace: Equatable {
+    let pageID: UUID
+    let spaceID: UUID
+    /// Space rect in the EditorView root space.
+    var rootRect: CGRect
+    /// Root-space points per page point (for the resize preview).
+    var scale: CGFloat
+    var height: CGFloat
+    var paper: PaperStyle
+}
+
 /// Holds a background task id so expiration and completion can both end it exactly once.
 @MainActor
 final class BackgroundTaskBox {
@@ -72,13 +108,32 @@ final class EditorController: NSObject, ObservableObject {
     @Published var searchResults: [SearchHit] = []
     @Published var isSearching = false
     @Published private(set) var documentGeneration = 0
+    /// Bookmarks and per-page paper templates (editor.json sidecar).
+    @Published var extras: NotebookExtras
+    /// Zoom relative to fit-to-width (100 = fit).
+    @Published private(set) var zoomPercent = 100
+    @Published private(set) var isAtFit = true
+    /// Index into `searchResults` of the match shown by the in-page stepper.
+    @Published var currentHitIndex: Int?
+    @Published var toast: EditorToast?
+    @Published var gapPlus: GapPlusRequest?
+    @Published var lassoSelection: LassoSelection?
+    @Published var activeSpace: ActiveSpace?
+    /// Pocket drawer (trailing); opening it closes the side panels and vice versa.
+    @Published var pocketOpen = false {
+        didSet { if pocketOpen, activeSidePanel != nil { activeSidePanel = nil } }
+    }
+    var toastTask: Task<Void, Never>?
+    weak var longPressRecognizer: UIGestureRecognizer?
+    weak var gapTapRecognizer: UIGestureRecognizer?
     /// UI tests only: stroke count of the current page's live surface.
     @Published private(set) var debugStrokeCount = 0
     /// The one open side bar. `.aiHistory` mirrors `ai.historyPresented` (rendered by AIOverlay).
     @Published var activeSidePanel: EditorSidePanel? {
         didSet {
             guard activeSidePanel != oldValue else { return }
-            if oldValue == .search { clearSearchHighlights() }
+            if activeSidePanel != nil, pocketOpen { pocketOpen = false }
+            // Search highlights stay while the stepper ("5 / 17") is visible; its ✕ ends the search.
             let wantHistory = activeSidePanel == .aiHistory
             if let ai, ai.historyPresented != wantHistory { ai.historyPresented = wantHistory }
         }
@@ -155,6 +210,7 @@ final class EditorController: NSObject, ObservableObject {
         }
         meta = m
         sourceDocument = src
+        extras = NotebookExtras.load(for: notebook.id)
         ink = InkStore(folder: store.inkFolder(for: notebook.id))
         super.init()
         sharedUndo.levelsOfUndo = 50
@@ -198,6 +254,8 @@ final class EditorController: NSObject, ObservableObject {
         lp.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         lp.delegate = self
         v.addGestureRecognizer(lp)
+        longPressRecognizer = lp
+        installNavigationGestures()
 
         let pencil: UIPencilInteraction
         if #available(iOS 17.5, *) {
@@ -323,6 +381,9 @@ final class EditorController: NSObject, ObservableObject {
     private func installScrollObserverIfNeeded() {
         guard observedScrollView == nil, let sv = scrollView else { return }
         observedScrollView = sv
+        // The page scrubber replaces the scroll indicator (it also drew a stray arc at the corner).
+        sv.showsVerticalScrollIndicator = false
+        sv.showsHorizontalScrollIndicator = false
         scrollObservation = sv.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
             MainActor.assumeIsolated { self?.scrollDidChange(sv) }
         }
@@ -341,6 +402,8 @@ final class EditorController: NSObject, ObservableObject {
         let scrolled = y > 8
         if scrolled != isScrolled { isScrolled = scrolled }
         if spaceMenu != nil { spaceMenu = nil }
+        if gapPlus != nil { gapPlus = nil }
+        repositionFloatingControls()
         lastScrollTime = CACurrentMediaTime()
         if !isScrolling { isScrolling = true }
         if idleTask == nil {
@@ -376,7 +439,7 @@ final class EditorController: NSObject, ObservableObject {
             }
             return Self.blankPage(width: 612, height: 792)
         case .blank(let w, let h):
-            return Self.blankPage(width: CGFloat(w), height: CGFloat(h))
+            return Self.blankPage(width: CGFloat(w), height: CGFloat(h), style: PaperStyle.of(pageID: ref.id, meta: meta, extras: extras))
         case .pdfSpaced(let index, let crop, let spaces):
             guard let src = sourceDocument?.page(at: index) else { return Self.blankPage(width: 612, height: 792) }
             if let p = SpacedPDFPage.make(base: src, crop: crop?.cgRect, spaces: spaces) { return p }
@@ -385,8 +448,9 @@ final class EditorController: NSObject, ObservableObject {
         }
     }
 
-    static func blankPage(width: CGFloat, height: CGFloat) -> PDFPage {
+    static func blankPage(width: CGFloat, height: CGFloat, style: PaperStyle = .dotted) -> PDFPage {
         let p = BlankPaperPage()
+        p.style = style
         let r = CGRect(x: 0, y: 0, width: max(width, 1), height: max(height, 1))
         p.setBounds(r, for: .mediaBox)
         p.setBounds(r, for: .cropBox)
@@ -557,6 +621,16 @@ final class EditorController: NSObject, ObservableObject {
                 self.inkCommitted(v, old: old, new: new)
             }
             v.onGestureEnd = { [weak self] in self?.strokeDidEnd() }
+            v.onSelectionChanged = { [weak self, weak v] rect in
+                guard let self, let v else { return }
+                self.selectionChanged(on: v, rect: rect)
+            }
+            v.onMoveOffPage = { [weak self, weak v] strokes, finger in
+                guard let self, let v else { return false }
+                return self.moveStrokes(strokes, from: v, finger: finger)
+            }
+            v.lineSnap = { [weak self] rect in self?.textLine(near: rect, on: id) }
+            v.darkPage = EditorPrefs.shared.pageTone == .dark
             if TestMode.isUITest { v.onDrawingChanged = { [weak self] in self?.refreshDebugInk() } }
         }
         configure(o, tool: tools.pkTool)
@@ -567,6 +641,7 @@ final class EditorController: NSObject, ObservableObject {
         loadDrawing(into: o)
         refreshMarkers(on: o)
         applySpaceDecor(to: o)
+        o.applyTone(EditorPrefs.shared.pageTone)
         o.inkZoom = fitInkZoom
         evictIfNeeded(keep: id)
         return o
@@ -703,6 +778,7 @@ final class EditorController: NSObject, ObservableObject {
     func configure(_ o: PageOverlayView, tool: PKTool) {
         if let v = o.inkView {
             v.mode = tools.inkMode
+            v.snapsHighlighterToText = tools.snapHighlighterToText
             return
         }
         guard let canvas = o.canvas else { return }
@@ -874,6 +950,8 @@ final class EditorController: NSObject, ObservableObject {
             o.inkView?.displayScale = scale                // tiles re-render themselves at the new LOD
         }
         if overlays.values.contains(where: { $0.canvas != nil }) { scheduleInkZoomUpdate() }
+        updateZoomState()
+        repositionFloatingControls()
     }
 
     /// Re-renders ink at the new zoom only after the pinch/zoom has settled (never per frame).
@@ -977,7 +1055,11 @@ extension EditorController: UIGestureRecognizerDelegate {
     }
 
     nonisolated func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        MainActor.assumeIsolated { self.longPressShouldBegin() }
+        MainActor.assumeIsolated {
+            if gestureRecognizer === self.longPressRecognizer { return self.longPressShouldBegin() }
+            if gestureRecognizer === self.gapTapRecognizer { return self.gapTapShouldBegin(gestureRecognizer) }
+            return true
+        }
     }
 }
 

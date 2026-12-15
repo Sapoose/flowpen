@@ -42,6 +42,8 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: false
+        NSCameraUsageDescription: FlowPen uses the camera to scan paper pages into a notebook.
+        NSPhotoLibraryUsageDescription: FlowPen imports photos you choose as notebook pages or Pocket images.
         NSMicrophoneUsageDescription: FlowPen uses the microphone so you can ask the AI by voice.
         NSSpeechRecognitionUsageDescription: FlowPen turns your spoken question into text on your device.
         CFBundleDocumentTypes:

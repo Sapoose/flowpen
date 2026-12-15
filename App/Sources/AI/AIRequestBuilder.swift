@@ -39,9 +39,7 @@ enum AIRequestBuilder {
         }
 
         // Padded crop rect in page points.
-        let pad = max(region.width, region.height) * 0.04 + 4
-        let cropRect = region.insetBy(dx: -pad, dy: -pad)
-            .intersection(CGRect(origin: .zero, size: size))
+        let cropRect = Self.cropRect(region: region, pageSize: size)
         guard !cropRect.isNull, cropRect.width >= 1, cropRect.height >= 1 else { return nil }
 
         // Crop: scale chosen from the region so its longest side ≈ 1400 px (never above the pixel cap).
@@ -65,6 +63,13 @@ enum AIRequestBuilder {
                                         freehand: outline?.map { $0.applying(toPixels) })
             return AIImages(crop: cropData, page: outlined.flatMap { jpeg($0) })
         }.value
+    }
+
+    /// The padded rectangle (page points) that the crop image shows. Check boxes from the model
+    /// are fractions of this rectangle.
+    static func cropRect(region: CGRect, pageSize: CGSize) -> CGRect {
+        let pad = max(region.width, region.height) * 0.04 + 4
+        return region.insetBy(dx: -pad, dy: -pad).intersection(CGRect(origin: .zero, size: pageSize))
     }
 
     // MARK: Image helpers (thread-safe)
@@ -174,7 +179,14 @@ enum AIRequestBuilder {
     static func messages(for thread: AIThread, images: AIImages, firstText: String,
                          attachments: [UUID: Data] = [:]) -> [[String: Any]] {
         var out: [[String: Any]] = []
-        for (i, msg) in thread.messages.enumerated() {
+        // A second opinion leaves two assistant turns in a row; the API needs alternating roles,
+        // so only the later one is sent.
+        var msgs: [AIMessage] = []
+        for m in thread.messages {
+            if m.role == .assistant, msgs.last?.role == .assistant { msgs.removeLast() }
+            msgs.append(m)
+        }
+        for (i, msg) in msgs.enumerated() {
             if i == 0 && msg.role == .user {
                 var content: [[String: Any]] = [imageBlock(images.crop)]
                 if let page = images.page { content.append(imageBlock(page)) }

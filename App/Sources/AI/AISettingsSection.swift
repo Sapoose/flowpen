@@ -6,6 +6,7 @@ struct AISettingsSection: View {
     @State private var quota: AIQuota?
     @State private var quotaFailed = false
     @AppStorage(AIAnswerLanguage.storageKey) private var answerLanguage = AIAnswerLanguage.auto.rawValue
+    @AppStorage("aiTryFirst") private var tryFirst = false
 
     init() {}
 
@@ -51,6 +52,20 @@ struct AISettingsSection: View {
             }
             .pickerStyle(.menu)
             .accessibilityIdentifier("aiAnswerLanguagePicker")
+
+            Toggle(isOn: $tryFirst) {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(AIL.t("Don't show the answer right away"))
+                        Text(AIL.t("Steps open one at a time; the final answer stays hidden until you ask."))
+                            .font(Theme.Font.footnote)
+                            .foregroundStyle(Theme.Colors.textSecondary)
+                    }
+                } icon: {
+                    Image(systemName: "eye.slash")
+                }
+            }
+            .accessibilityIdentifier("aiTryFirstSetting")
 
             Toggle(isOn: $settings.speakAnswers) {
                 Label(AIL.t("Speak answers"), systemImage: "speaker.wave.2")

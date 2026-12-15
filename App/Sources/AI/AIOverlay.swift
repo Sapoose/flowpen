@@ -9,6 +9,9 @@ struct AIOverlay: View {
 
     @StateObject private var dictation = AIDictation()
     @State private var askText = ""
+    /// "Fix": editing what the AI read in the selection.
+    @State private var fixingReading = false
+    @State private var readingDraft = ""
     /// Offline pill: shown briefly when we go offline and whenever an AI action is tried offline.
     @State private var offlineBannerVisible = false
     @State private var offlineHideTask: Task<Void, Never>?
@@ -40,6 +43,12 @@ struct AIOverlay: View {
                         .allowsHitTesting(false)
                         // New selection → fresh view, so the full-page scan replays.
                         .id(controller.chipsGeneration)
+                }
+
+                // AI notes on the page (not ink) and the line-check pins.
+                AIPageNotesLayer(controller: controller, bounds: geo.size)
+                if controller.answerVisible && !controller.checkPins.isEmpty {
+                    AICheckPinsLayer(controller: controller, bounds: geo.size)
                 }
 
                 if controller.chipsVisible {
@@ -179,39 +188,74 @@ struct AIOverlay: View {
         AIModelName.display(controller.defaultTier) ?? AIL.t("Auto")
     }
 
+    private var quotaExhausted: Bool { controller.quota?.isExhausted == true }
+
     private var chipCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let ranked = controller.rankedActions
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text("AI").aiStamp()
-                Text(AIL.a("What should I do with this selection?"))
+                Text(quotaExhausted ? AIL.t("No new questions left today.")
+                                    : AIActionRanking.headline(for: controller.reading))
                     .font(Theme.Font.footnote)
-                    .foregroundStyle(Theme.Colors.textSecondary)
+                    .foregroundStyle(quotaExhausted ? Theme.Colors.warning : Theme.Colors.textSecondary)
                     .lineLimit(1)
+                    .animation(Theme.Motion.fade, value: controller.reading)
                 Spacer(minLength: 8)
                 AIEyebrow(text: modelName)
+                if let left = controller.remainingQuestions {
+                    AIHairline(vertical: true).frame(height: 14)
+                    AIEyebrow(text: AIL.t("\(left) left"))
+                        .foregroundStyle(left <= 5 ? Theme.Colors.warning : Theme.Colors.textTertiary)
+                        .accessibilityIdentifier("aiTrayQuota")
+                }
             }
             .padding(.horizontal, 14)
             .frame(height: 42)
             AIHairline()
             VStack(alignment: .leading, spacing: 12) {
-                leadActions
-                AIFlowLayout(spacing: 8) {
-                    ForEach(Array(Self.moreActions.enumerated()), id: \.element) { i, action in
-                        stagger(i + Self.leadModes.count) {
-                            Button {
-                                controller.run(action)
-                            } label: {
-                                AIChipLabel(title: action.label, symbol: action.symbol)
+                readingRow
+                leadActions(ranked.main)
+                    .disabled(quotaExhausted)
+                    .animation(Theme.Motion.snappy, value: ranked.main)
+                HStack(alignment: .center, spacing: 8) {
+                    AIFlowLayout(spacing: 4) {
+                        ForEach(Array(ranked.rest.enumerated()), id: \.element) { i, action in
+                            stagger(i + 3) {
+                                HStack(spacing: 4) {
+                                    if i > 0 {
+                                        Text("·").font(Theme.Font.footnote).foregroundStyle(Theme.Colors.textTertiary)
+                                    }
+                                    Button { controller.run(action) } label: {
+                                        Text(action.label)
+                                            .font(Theme.Font.callout)
+                                            .foregroundStyle(Theme.Colors.textSecondary)
+                                            .frame(minHeight: 30)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(AIChipButtonStyle())
+                                    .accessibilityIdentifier("aiChip-\(action.rawValue)")
+                                }
                             }
-                            .buttonStyle(AIChipButtonStyle())
-                            .accessibilityIdentifier("aiChip-\(action.rawValue)")
                         }
                     }
+                    .disabled(quotaExhausted)
+                    Spacer(minLength: 4)
+                    Toggle(isOn: $controller.tryFirst) {
+                        Text(AIL.t("Don't show the answer right away"))
+                            .font(Theme.Font.footnote)
+                            .foregroundStyle(Theme.Colors.textSecondary)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    .toggleStyle(.switch)
+                    .tint(AIStyle.accent)
+                    .fixedSize()
+                    .accessibilityIdentifier("aiTryFirstToggle")
                 }
                 askField
             }
             .padding(.horizontal, 14)
-            .padding(.top, 14)
+            .padding(.top, 12)
             .padding(.bottom, 14)
         }
         // floatingChrome look, but the shadow sits on a static shape so the animating chips
@@ -221,12 +265,60 @@ struct AIOverlay: View {
             .fill(Theme.Colors.surfaceRaised)
             .elevation(.high))
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .onChange(of: controller.chipsGeneration) { _ in fixingReading = false }
     }
 
-    /// Hierarchy: one primary action, two common secondary actions, then compact chips.
-    private static let leadModes: [AIQuickAction] = [.solve, .hint, .check]
-    private static let moreActions: [AIQuickAction] = AIQuickAction.allCases.filter {
-        $0 != .custom && !leadModes.contains($0)
+    /// "I READ: … · Fix" — what the pre-pass read, so a misreading is caught before answering.
+    @ViewBuilder
+    private var readingRow: some View {
+        let text = controller.readingOverride ?? controller.reading.map { AIMathText.readable($0.text) }
+        if fixingReading {
+            HStack(spacing: 8) {
+                AIEyebrow(text: AIL.t("It says"))
+                TextField(AIL.t("What does the selection say?"), text: $readingDraft)
+                    .font(Theme.Font.callout)
+                    .textFieldStyle(.plain)
+                    .submitLabel(.done)
+                    .onSubmit(commitReading)
+                    .accessibilityIdentifier("aiReadingField")
+                Button(AIL.t("Done"), action: commitReading)
+                    .font(Theme.Font.chip)
+                    .foregroundStyle(AIStyle.line)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous).fill(Theme.Colors.surfaceSunken))
+        } else if let text {
+            HStack(spacing: 10) {
+                AIEyebrow(text: AIL.t("I read"))
+                Text(text)
+                    .font(Theme.Font.callout)
+                    .foregroundStyle(Theme.Colors.textPrimary)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button {
+                    readingDraft = text
+                    fixingReading = true
+                } label: {
+                    Label(AIL.t("Fix"), systemImage: "pencil")
+                        .font(Theme.Font.chip)
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("aiReadingFix")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous).fill(Theme.Colors.surfaceSunken))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("aiReadingRow")
+            .transition(.opacity)
+        }
+    }
+
+    private func commitReading() {
+        controller.setReadingOverride(readingDraft)
+        fixingReading = false
     }
 
     private func stagger<C: View>(_ i: Int, @ViewBuilder _ content: @escaping () -> C) -> some View {
@@ -247,20 +339,19 @@ struct AIOverlay: View {
         }
     }
 
-    /// Primary + secondary on one row when it fits (portrait tray), else primary on its own row.
-    private var leadActions: some View {
+    /// Three context-ranked main actions (first = default) on one row when it fits.
+    private func leadActions(_ main: [AIQuickAction]) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
-                leadButton(.solve, index: 0)
-                leadButton(.hint, index: 1)
-                leadButton(.check, index: 2)
+                ForEach(Array(main.enumerated()), id: \.element) { i, a in leadButton(a, index: i) }
             }
             .fixedSize()
             VStack(alignment: .leading, spacing: 8) {
-                leadButton(.solve, index: 0, stretch: true)
+                if let first = main.first { leadButton(first, index: 0, stretch: true) }
                 HStack(spacing: 8) {
-                    leadButton(.hint, index: 1, stretch: true)
-                    leadButton(.check, index: 2, stretch: true)
+                    ForEach(Array(main.dropFirst().enumerated()), id: \.element) { i, a in
+                        leadButton(a, index: i + 1, stretch: true)
+                    }
                 }
             }
         }

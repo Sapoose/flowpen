@@ -11,12 +11,32 @@
         }
       }
     },
+    "%lld left": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld hak"
+          }
+        }
+      }
+    },
     "%lld of %lld used. Your questions reset at midnight.": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "%lld / %lld kullanıldı. Hakların gece yarısı yenilenir."
+          }
+        }
+      }
+    },
+    "%lld waiting. They're answered when you're back online.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld soru bekliyor. Bağlanınca cevaplanacak."
           }
         }
       }
@@ -51,6 +71,16 @@
         }
       }
     },
+    "AI note": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI notu"
+          }
+        }
+      }
+    },
     "All": {
       "localizations": {
         "tr": {
@@ -67,6 +97,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Başka yöntem"
+          }
+        }
+      }
+    },
+    "Answer": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cevap"
           }
         }
       }
@@ -191,6 +231,26 @@
         }
       }
     },
+    "Check this": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kontrol et"
+          }
+        }
+      }
+    },
+    "Checking your lines…": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Satırların kontrol ediliyor…"
+          }
+        }
+      }
+    },
     "Circle a region with the AI pen, or scribble over it, then pick an action.": {
       "localizations": {
         "tr": {
@@ -217,6 +277,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Kapat"
+          }
+        }
+      }
+    },
+    "Collapse": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Daralt"
           }
         }
       }
@@ -261,6 +331,16 @@
         }
       }
     },
+    "Delete note": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notu sil"
+          }
+        }
+      }
+    },
     "Dictate": {
       "localizations": {
         "tr": {
@@ -271,12 +351,42 @@
         }
       }
     },
+    "Different results — compare both answers.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sonuçlar farklı — iki cevabı karşılaştır."
+          }
+        }
+      }
+    },
     "Dock answer": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Cevabı sabitle"
+          }
+        }
+      }
+    },
+    "Don't show the answer right away": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cevabı hemen gösterme"
+          }
+        }
+      }
+    },
+    "Done": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tamam"
           }
         }
       }
@@ -297,6 +407,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Çizim çalışmaya devam eder. Bağlantı gelince tekrar dene."
+          }
+        }
+      }
+    },
+    "Expand": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Genişlet"
           }
         }
       }
@@ -341,6 +461,46 @@
         }
       }
     },
+    "Final answer": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cevap"
+          }
+        }
+      }
+    },
+    "First": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İlk"
+          }
+        }
+      }
+    },
+    "First answer": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İlk cevap"
+          }
+        }
+      }
+    },
+    "Fix": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Düzelt"
+          }
+        }
+      }
+    },
     "Float answer": {
       "localizations": {
         "tr": {
@@ -381,6 +541,16 @@
         }
       }
     },
+    "Hidden — finish first": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gizli — önce kendin bitir"
+          }
+        }
+      }
+    },
     "Hint": {
       "localizations": {
         "tr": {
@@ -391,12 +561,102 @@
         }
       }
     },
+    "I can see a question. What should I do?": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bir soru görüyorum. Ne yapayım?"
+          }
+        }
+      }
+    },
+    "I can see text. What should I do?": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bir metin görüyorum. Ne yapayım?"
+          }
+        }
+      }
+    },
+    "I can see the question and your work. What should I do?": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Soruyu ve senin çözümünü görüyorum. Ne yapayım?"
+          }
+        }
+      }
+    },
     "I can't help with this one. Try circling a different part of the page, or ask in another way.": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Bu konuda yardımcı olamıyorum. Sayfanın başka bir bölümünü çevrelemeyi ya da farklı bir şekilde sormayı dene."
+          }
+        }
+      }
+    },
+    "I read": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Okuduğum"
+          }
+        }
+      }
+    },
+    "I'll write it": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kendim yazayım"
+          }
+        }
+      }
+    },
+    "It says": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yazan"
+          }
+        }
+      }
+    },
+    "It's answered when you're back online. Keep studying.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bağlanınca cevaplanacak. Çalışmaya devam et."
+          }
+        }
+      }
+    },
+    "Line %lld": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Satır %lld"
+          }
+        }
+      }
+    },
+    "Listen": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dinle"
           }
         }
       }
@@ -421,12 +681,32 @@
         }
       }
     },
+    "Move note": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notu taşı"
+          }
+        }
+      }
+    },
     "New": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Yeni"
+          }
+        }
+      }
+    },
+    "Next": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sıradaki"
           }
         }
       }
@@ -451,6 +731,16 @@
         }
       }
     },
+    "No new questions left today.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bugünlük yeni soru hakkın bitti."
+          }
+        }
+      }
+    },
     "No questions on this page.": {
       "localizations": {
         "tr": {
@@ -471,12 +761,32 @@
         }
       }
     },
+    "No, fix it": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hayır, düzelt"
+          }
+        }
+      }
+    },
     "Note": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Not"
+          }
+        }
+      }
+    },
+    "Note on page": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sayfaya not"
           }
         }
       }
@@ -497,6 +807,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "Çevrimdışı — çizim ve notlar çalışır, AI bağlanınca gelir."
+          }
+        }
+      }
+    },
+    "Offline — question queued": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Çevrimdışı — soru sıraya alındı"
+          }
+        }
+      }
+    },
+    "Open": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aç"
+          }
+        }
+      }
+    },
+    "Open conversation": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Konuşmayı aç"
           }
         }
       }
@@ -541,12 +881,42 @@
         }
       }
     },
+    "Preparing the selection": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seçim hazırlanıyor"
+          }
+        }
+      }
+    },
     "Questions": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Sorular"
+          }
+        }
+      }
+    },
+    "Queued — sends when you're back online": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sırada — bağlanınca gönderilecek"
+          }
+        }
+      }
+    },
+    "Reading the question": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Soru okunuyor"
           }
         }
       }
@@ -581,6 +951,26 @@
         }
       }
     },
+    "Resume where it stopped": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kaldığı yerden sürdür"
+          }
+        }
+      }
+    },
+    "Resuming doesn't use a question from today's quota.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sürdürmek bugünkü hakkından düşmez."
+          }
+        }
+      }
+    },
     "Retry": {
       "localizations": {
         "tr": {
@@ -597,6 +987,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "Uygulamayla aynı"
+          }
+        }
+      }
+    },
+    "Same result from both models.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İki model de aynı sonucu buldu."
+          }
+        }
+      }
+    },
+    "Second": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İkinci"
+          }
+        }
+      }
+    },
+    "Second opinion · %@": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İkinci görüş · %@"
           }
         }
       }
@@ -621,12 +1041,42 @@
         }
       }
     },
+    "Send and check": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gönder ve kontrol et"
+          }
+        }
+      }
+    },
     "Send drawing": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Çizimi gönder"
+          }
+        }
+      }
+    },
+    "Sending to the tutor": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gönderiliyor"
+          }
+        }
+      }
+    },
+    "Show": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Göster"
           }
         }
       }
@@ -647,6 +1097,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Daha basit"
+          }
+        }
+      }
+    },
+    "Small hint": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Küçük ipucu"
           }
         }
       }
@@ -681,12 +1141,42 @@
         }
       }
     },
+    "Start over": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Baştan"
+          }
+        }
+      }
+    },
+    "Step": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adım"
+          }
+        }
+      }
+    },
     "Step-by-step": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Adım adım çöz"
+          }
+        }
+      }
+    },
+    "Steps open one at a time; the final answer stays hidden until you ask.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adımlar tek tek açılır; cevap sen isteyene kadar gizli kalır."
           }
         }
       }
@@ -741,12 +1231,32 @@
         }
       }
     },
+    "The answer stopped early.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cevap yarıda kaldı."
+          }
+        }
+      }
+    },
     "The answer stopped early. Your question is saved — try again.": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Cevap yarıda kesildi. Sorun kayıtlı — tekrar dene."
+          }
+        }
+      }
+    },
+    "The connection dropped.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bağlantı koptu."
           }
         }
       }
@@ -821,6 +1331,16 @@
         }
       }
     },
+    "Two answers — switch to compare.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İki cevap — karşılaştırmak için geç."
+          }
+        }
+      }
+    },
     "Unavailable": {
       "localizations": {
         "tr": {
@@ -841,6 +1361,16 @@
         }
       }
     },
+    "Unlocks after step {n}": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{n}. adımdan sonra açılır"
+          }
+        }
+      }
+    },
     "Watch out": {
       "localizations": {
         "tr": {
@@ -851,12 +1381,42 @@
         }
       }
     },
+    "What does the selection say?": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seçilen bölgede ne yazıyor?"
+          }
+        }
+      }
+    },
     "What should I do with this selection?": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Seçili bölge için ne yapayım?"
+          }
+        }
+      }
+    },
+    "Why?": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neden?"
+          }
+        }
+      }
+    },
+    "Write it yourself": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kendin yaz"
           }
         }
       }
@@ -881,6 +1441,16 @@
         }
       }
     },
+    "Writing the answer": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cevap yazılıyor"
+          }
+        }
+      }
+    },
     "Writing…": {
       "localizations": {
         "tr": {
@@ -891,12 +1461,32 @@
         }
       }
     },
+    "Yes": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Evet"
+          }
+        }
+      }
+    },
     "Yesterday": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Dün"
+          }
+        }
+      }
+    },
+    "You": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sen"
           }
         }
       }
@@ -931,6 +1521,26 @@
         }
       }
     },
+    "Your earlier answers and history stay open.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Önceki cevapların ve geçmiş açık kalır."
+          }
+        }
+      }
+    },
+    "Your lines": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Senin satırların"
+          }
+        }
+      }
+    },
     "Your question is saved — try again.": {
       "localizations": {
         "tr": {
@@ -951,12 +1561,62 @@
         }
       }
     },
+    "Your step": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adımın"
+          }
+        }
+      }
+    },
+    "correct": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "doğru"
+          }
+        }
+      }
+    },
+    "missing": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "eksik"
+          }
+        }
+      }
+    },
     "p. %lld": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "s. %lld"
+          }
+        }
+      }
+    },
+    "steps": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "adım"
+          }
+        }
+      }
+    },
+    "wrong": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "hatalı"
           }
         }
       }

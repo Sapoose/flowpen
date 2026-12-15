@@ -8,6 +8,8 @@ final class AppSettings: ObservableObject {
     enum ModelTier: String, CaseIterable, Identifiable { case auto, haiku, sonnet, opus; var id: String { rawValue } }
     enum AnswerMode: String, CaseIterable, Identifiable { case panel, card; var id: String { rawValue } }
     enum ToolbarDock: String, CaseIterable, Identifiable { case top, left, right; var id: String { rawValue } }
+    /// Editor top chrome: one solid bar (default) or the slim floating row.
+    enum EditorChromeStyle: String, CaseIterable, Identifiable { case bar, floating; var id: String { rawValue } }
 
     @AppStorage("modelTier") var modelTierRaw = ModelTier.auto.rawValue { willSet { objectWillChange.send() } }
     @AppStorage("answerMode") var answerModeRaw = AnswerMode.panel.rawValue { willSet { objectWillChange.send() } }
@@ -18,6 +20,11 @@ final class AppSettings: ObservableObject {
     /// Safety net: draw with the classic PencilKit canvas instead of FlowPen's ink engine.
     /// Ink is still stored in the canonical `.ink` format (converted on load / save).
     @AppStorage("useClassicInk") var useClassicInk = false { willSet { objectWillChange.send() } }
+    @AppStorage("editorChromeStyle") var editorChromeStyleRaw = EditorChromeStyle.bar.rawValue { willSet { objectWillChange.send() } }
+    var editorChromeStyle: EditorChromeStyle {
+        get { EditorChromeStyle(rawValue: editorChromeStyleRaw) ?? .bar }
+        set { editorChromeStyleRaw = newValue.rawValue }
+    }
 
     var modelTier: ModelTier {
         get { ModelTier(rawValue: modelTierRaw) ?? .auto }

@@ -9,6 +9,9 @@ struct PagePill: View {
     let current: Int
     let total: Int
     let isActive: Bool
+    var zoomPercent: Int = 100
+    var isAtFit: Bool = true
+    var onFit: () -> Void = {}
     /// Returns false for an invalid page number.
     let onJump: (Int) -> Bool
 
@@ -41,6 +44,7 @@ struct PagePill: View {
                 }
                 .frame(width: 120)
             } else {
+              HStack(spacing: 8) {
                 Button {
                     text = ""
                     withAnimation(Theme.Motion.smooth) { editing = true }
@@ -57,6 +61,23 @@ struct PagePill: View {
                 .accessibilityIdentifier("pagePill")
                 .accessibilityLabel(Text("Page \(current) of \(total)", tableName: "Editor"))
                 .accessibilityValue(Text(verbatim: "\(current) / \(total)"))
+                if !isAtFit {
+                    // Zoomed: "160% | ⤢ Fit" — tap Fit to return to fit-to-width.
+                    Hairline(vertical: true, length: 14)
+                    Text(verbatim: "\(zoomPercent)%")
+                        .font(Theme.Font.number)
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                        .accessibilityIdentifier("zoomPercent")
+                    Hairline(vertical: true, length: 14)
+                    Button(action: onFit) {
+                        Label { Text("Fit", tableName: "Editor") } icon: { Image(systemName: "arrow.down.right.and.arrow.up.left") }
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(Theme.Colors.textPrimary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("fitButton")
+                }
+              }
             }
         }
         .padding(.horizontal, 12)
@@ -64,7 +85,8 @@ struct PagePill: View {
         .background(Theme.Colors.surfaceRaised, in: Capsule())
         .overlay(Capsule().strokeBorder(Theme.Colors.rule, lineWidth: Theme.Line.rule))
         .elevation(.low)
-        .opacity(editing || isActive ? 1 : 0.4)
+        .opacity(editing || isActive || !isAtFit ? 1 : 0.55)
+        .animation(Theme.Motion.snappy, value: isAtFit)
         .animation(Theme.Motion.fade, value: isActive)
         .modifier(ShakeEffect(animatableData: shake))
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -176,28 +198,70 @@ final class ThumbnailLoader: @unchecked Sendable {
 }
 
 /// Non-modal side panel of page thumbnails (the user keeps writing while it is open).
+/// Non-modal side panel of page thumbnails (pushes the page; the user keeps writing).
+/// Tabs: All · Bookmarked · AI. 2-column grid; ink, bookmark ribbon and AI stamp on each page;
+/// last cell adds a page.
 struct ThumbnailsPanel: View {
+    enum Tab: String, CaseIterable { case all, bookmarked, ai }
+
     @ObservedObject var editor: EditorController
     let onClose: () -> Void
+    var onAddPage: (() -> Void)? = nil
     @State private var jumpText = ""
+    @State private var tab: Tab = .all
 
-    static let width: CGFloat = 240
+    static let width: CGFloat = 300
+
+    private var indices: [Int] {
+        let all = Array(0..<min(editor.pageCount, editor.pages.count))
+        switch tab {
+        case .all: return all
+        case .bookmarked: return all.filter { i in editor.pageID(for: editor.pages[i]).map { editor.extras.bookmarks.contains($0) } ?? false }
+        case .ai: return all.filter { i in editor.pageID(for: editor.pages[i]).map(editor.hasThreads) ?? false }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             SidePanelHeader(title: Text("Pages", tableName: "Editor"), closeID: "thumbnailsClose", onClose: onClose)
+
+            Picker(selection: $tab) {
+                Text("All", tableName: "Editor").tag(Tab.all)
+                Text("Bookmarked", tableName: "Editor").tag(Tab.bookmarked)
+                Text("AI", tableName: "Editor").tag(Tab.ai)
+            } label: { Text("Pages", tableName: "Editor") }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+            .accessibilityIdentifier("thumbnailsTabs")
 
             jumpField
             Hairline()
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 16) {
-                        ForEach(0..<editor.pageCount, id: \.self) { i in
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 14) {
+                        ForEach(indices, id: \.self) { i in
                             cell(i).id(i)
                         }
+                        if tab == .all, let onAddPage {
+                            Button(action: onAddPage) {
+                                VStack(spacing: 6) {
+                                    Image(systemName: "plus").font(.system(size: 20, weight: .regular))
+                                    Text("Add page", tableName: "Editor").font(Theme.Font.caption)
+                                }
+                                .foregroundStyle(Theme.Colors.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 170)
+                                .background(RoundedRectangle(cornerRadius: Theme.Radius.page)
+                                    .strokeBorder(Theme.Colors.rule, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("thumbnailsAddPage")
+                        }
                     }
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, 14)
                     .padding(.vertical, 14)
                 }
                 .onAppear { proxy.scrollTo(editor.currentIndex, anchor: .center) }
@@ -247,6 +311,7 @@ struct ThumbnailsPanel: View {
                 ThumbnailCell(page: editor.pages[i], pageID: id, number: i + 1,
                               isCurrent: i == editor.currentIndex,
                               hasAI: editor.hasThreads(id),
+                              isBookmarked: editor.extras.bookmarks.contains(id),
                               loader: editor.thumbnails,
                               inkFolder: editor.ink.folder)
             }
@@ -262,6 +327,8 @@ struct ThumbnailCell: View {
     let number: Int
     let isCurrent: Bool
     let hasAI: Bool
+    var isBookmarked = false
+    var compact = false
     let loader: ThumbnailLoader
     let inkFolder: URL
 
@@ -270,8 +337,8 @@ struct ThumbnailCell: View {
     var body: some View {
         let box = ThumbnailLoader.displayedSize(page)
         let aspect = box.height > 0 ? box.width / box.height : 0.75
-        VStack(spacing: 6) {
-            ZStack(alignment: .topTrailing) {
+        VStack(spacing: compact ? 3 : 6) {
+            ZStack {
                 Group {
                     if let image {
                         Image(uiImage: image).resizable().aspectRatio(aspect, contentMode: .fit)
@@ -286,13 +353,31 @@ struct ThumbnailCell: View {
                                       lineWidth: isCurrent ? 2.5 : Theme.Line.rule)
                 )
                 .elevation(.low)
-                if hasAI {
-                    Circle().fill(EditorStyle.ai).frame(width: 8, height: 8).padding(6)
+                .overlay(alignment: .topTrailing) {
+                    if hasAI {
+                        Text(verbatim: "AI")
+                            .font(.system(size: 8, weight: .bold, design: .monospaced))
+                            .foregroundStyle(Theme.Colors.onAi)
+                            .frame(width: 15, height: 15)
+                            .background(EditorStyle.ai, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                            .padding(4)
+                            .accessibilityIdentifier("thumbAI")
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    if isBookmarked {
+                        Image(systemName: "bookmark.fill")
+                            .font(.system(size: compact ? 9 : 12, weight: .semibold))
+                            .foregroundStyle(Theme.Colors.danger)
+                            .padding(.leading, 5)
+                            .offset(y: -1)
+                            .accessibilityIdentifier("thumbBookmark")
+                    }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: 180)
+            .frame(maxWidth: .infinity, maxHeight: compact ? 90 : 170)
             Text(verbatim: "\(number)")
-                .font(Theme.Font.number)
+                .font(compact ? Theme.Font.eyebrow : Theme.Font.number)
                 .foregroundStyle(isCurrent ? Theme.Colors.accent : Theme.Colors.textSecondary)
         }
         .task(id: pageID) {
@@ -306,14 +391,31 @@ struct ThumbnailCell: View {
 
 // MARK: - Search
 
-/// Non-modal trailing search side bar: field, results (page + snippet); tap jumps and highlights.
+/// Non-modal search side bar: results grouped by page (page number + match count + word-boundary
+/// snippets); tap jumps and highlights. In-page stepping lives in `SearchStepper`.
 struct SearchPanel: View {
     @ObservedObject var editor: EditorController
     let onClose: () -> Void
     @State private var query = ""
     @FocusState private var focused: Bool
 
-    static let width: CGFloat = 300
+    static let width: CGFloat = 320
+
+    private struct HitGroup: Identifiable {
+        let pageIndex: Int
+        let hits: [(index: Int, hit: SearchHit)]
+        var id: Int { pageIndex }
+    }
+
+    private var groups: [HitGroup] {
+        var order: [Int] = []
+        var byPage: [Int: [(Int, SearchHit)]] = [:]
+        for (i, h) in editor.searchResults.enumerated() {
+            if byPage[h.pageIndex] == nil { order.append(h.pageIndex) }
+            byPage[h.pageIndex, default: []].append((i, h))
+        }
+        return order.map { p in HitGroup(pageIndex: p, hits: (byPage[p] ?? []).map { (index: $0.0, hit: $0.1) }) }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -356,7 +458,7 @@ struct SearchPanel: View {
                 .frame(maxWidth: .infinity)
             } else {
                 HStack {
-                    Text("\(editor.searchResults.count) results", tableName: "Editor")
+                    Text("\(editor.searchResults.count) results · \(groups.count) pages", tableName: "Editor")
                         .font(Theme.Font.eyebrow)
                         .textCase(.uppercase)
                         .tracking(0.8)
@@ -366,11 +468,28 @@ struct SearchPanel: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(editor.searchResults.enumerated()), id: \.element.id) { i, hit in
-                            Button { editor.reveal(hit) } label: { row(hit) }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("searchResult-\(i)")
+                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        ForEach(groups) { g in
+                            Section {
+                                ForEach(g.hits, id: \.hit.id) { item in
+                                    Button { editor.selectHit(item.index) } label: { row(item.hit, current: item.index == editor.currentHitIndex) }
+                                        .buttonStyle(.plain)
+                                        .accessibilityIdentifier("searchResult-\(item.index)")
+                                }
+                            } header: {
+                                HStack {
+                                    Text("p. \(g.pageIndex + 1)", tableName: "Editor")
+                                        .font(Theme.Font.subhead)
+                                        .foregroundStyle(Theme.Colors.textPrimary)
+                                    Spacer()
+                                    Text(verbatim: "\(g.hits.count)")
+                                        .font(Theme.Font.number)
+                                        .foregroundStyle(Theme.Colors.textTertiary)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background(Theme.Colors.surface)
+                            }
                         }
                     }
                 }
@@ -388,22 +507,31 @@ struct SearchPanel: View {
         }
     }
 
-    private func row(_ hit: SearchHit) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(verbatim: "\(hit.pageIndex + 1)")
-                .font(Theme.Font.number)
-                .foregroundStyle(Theme.Colors.textSecondary)
-                .frame(width: 36, alignment: .trailing)
-            highlighted(hit.snippet)
-                .font(Theme.Font.callout)
-                .foregroundStyle(Theme.Colors.textPrimary)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
+    private func row(_ hit: SearchHit, current: Bool) -> some View {
+        highlighted(Self.trimToWords(hit.snippet, around: query))
+            .font(Theme.Font.callout)
+            .foregroundStyle(Theme.Colors.textSecondary)
+            .lineLimit(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(current ? Theme.Colors.accentSoft : Color.clear)
+            .contentShape(Rectangle())
+            .ruleBelow(Theme.Colors.ruleSoft)
+    }
+
+    /// Snippet cut at word boundaries with "…" (never starts mid-word).
+    static func trimToWords(_ s: String, around q: String) -> String {
+        var t = s
+        if let first = t.firstIndex(where: { $0 == " " }), first != t.startIndex,
+           t.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]).map({ $0.lowerBound > first }) ?? true {
+            t = "… " + t[t.index(after: first)...]
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .contentShape(Rectangle())
-        .ruleBelow(Theme.Colors.ruleSoft)
+        if let last = t.lastIndex(where: { $0 == " " }), last != t.endIndex,
+           t.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]).map({ $0.upperBound <= last }) ?? true {
+            t = String(t[..<last]) + " …"
+        }
+        return t
     }
 
     private func highlighted(_ snippet: String) -> Text {
@@ -563,21 +691,5 @@ struct SidePanelHeader: View {
         .padding(.leading, 14)
         .padding(.trailing, 2)
         .frame(height: 44)
-    }
-}
-
-extension View {
-    /// Places a side bar below the top bar on one edge, with a 1 pt rule on its inner edge.
-    func editorSidePanel(trailing: Bool) -> some View {
-        self
-            .overlay(alignment: trailing ? .leading : .trailing) {
-                Rectangle().fill(Theme.Colors.rule).frame(width: Theme.Line.rule)
-            }
-            .elevation(.mid)
-            .padding(.top, EditorChrome.panelTop)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: trailing ? .trailing : .leading)
-            .ignoresSafeArea(.keyboard)
-            .ignoresSafeArea(edges: .bottom)
-            .transition(.move(edge: trailing ? .trailing : .leading).combined(with: .opacity))
     }
 }

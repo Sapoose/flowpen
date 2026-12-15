@@ -32,6 +32,7 @@ extension EditorController {
         cancelSearch()
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         searchResults = []
+        currentHitIndex = nil
         guard q.count >= 2, let doc = pdfView.document else {
             pdfView.highlightedSelections = nil
             return

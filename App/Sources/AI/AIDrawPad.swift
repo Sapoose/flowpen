@@ -47,6 +47,8 @@ enum AIDrawingRenderer {
 /// Blank paper canvas for a handwritten reply. Slides up over the answer area inside the same
 /// sheet / panel / card. Pencil or finger. Clear · Undo · Cancel · Send.
 struct AIDrawPad: View {
+    /// The guided step being answered (shown in a band above the paper); nil = free reply.
+    var context: String? = nil
     var onCancel: () -> Void
     /// (jpeg, thumbnail data URL)
     var onSend: (Data, String?) -> Void
@@ -58,8 +60,24 @@ struct AIDrawPad: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let context, !context.isEmpty {
+                // Which step the student is answering.
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    AIEyebrow(text: AIL.t("Your step"))
+                    Text(context)
+                        .font(Theme.Font.callout)
+                        .foregroundStyle(Theme.Colors.textPrimary)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Theme.Colors.surfaceSunken)
+                .accessibilityIdentifier("aiDrawContext")
+                AIHairline()
+            }
             HStack(spacing: 8) {
-                Text(AIL.t("Write or draw your reply"))
+                Text(context == nil ? AIL.t("Write or draw your reply") : AIL.t("Write it yourself"))
                     .font(Theme.Font.footnote)
                     .foregroundStyle(Theme.Colors.textSecondary)
                     .lineLimit(1)
@@ -73,6 +91,7 @@ struct AIDrawPad: View {
             .frame(height: 44)
             AIHairline()
             AIPaperCanvas(drawing: $drawing, undoTick: undoTick, clearTick: clearTick)
+                .background(AIDotPaper())
                 .background(GeometryReader { g in
                     Color.clear.onAppear { canvasSize = g.size }
                         .onChange(of: g.size) { canvasSize = $0 }
@@ -87,7 +106,7 @@ struct AIDrawPad: View {
                 .accessibilityIdentifier("aiDrawCancel")
                 Spacer()
                 Button(action: send) {
-                    Label(AIL.t("Send drawing"), systemImage: "arrow.up")
+                    Label(context == nil ? AIL.t("Send drawing") : AIL.t("Send and check"), systemImage: "arrow.up")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Theme.Colors.onAi)
                         .padding(.horizontal, 14)
@@ -145,8 +164,9 @@ private struct AIPaperCanvas: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PKCanvasView {
         let canvas = PKCanvasView()
-        canvas.backgroundColor = .white
-        canvas.isOpaque = true
+        // Transparent over the dotted paper (the sent image is flattened onto white).
+        canvas.backgroundColor = .clear
+        canvas.isOpaque = false
         canvas.overrideUserInterfaceStyle = .light
         canvas.drawingPolicy = .anyInput
         canvas.tool = PKInkingTool(.pen, color: .black, width: 3)
@@ -184,5 +204,25 @@ private struct AIPaperCanvas: UIViewRepresentable {
             let d = canvasView.drawing
             DispatchQueue.main.async { self.parent.drawing = d }
         }
+    }
+}
+
+/// Solution paper with a faint 24 pt dot grid (light in both modes, like the page).
+struct AIDotPaper: View {
+    var body: some View {
+        Canvas { ctx, size in
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Theme.Colors.solutionPaper))
+            let dot = Color(hex: 0x1B1915, alpha: 0.12)
+            var y: CGFloat = 12
+            while y < size.height {
+                var x: CGFloat = 12
+                while x < size.width {
+                    ctx.fill(Path(ellipseIn: CGRect(x: x - 1, y: y - 1, width: 2, height: 2)), with: .color(dot))
+                    x += 24
+                }
+                y += 24
+            }
+        }
+        .allowsHitTesting(false)
     }
 }

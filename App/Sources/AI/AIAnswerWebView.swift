@@ -7,6 +7,14 @@ struct AIRenderTurn: Equatable {
     var text: String
     /// Data-URL thumbnail of a handwritten reply (user turns).
     var image: String? = nil
+    /// "21:04"
+    var time: String? = nil
+    /// Model tier that wrote an assistant turn.
+    var model: String? = nil
+    /// Guided ("Try first") answer: steps reveal one by one.
+    var guided = false
+    /// Stable key for the reveal state (thread + question index).
+    var key: String? = nil
 }
 
 /// The in-progress (or failed) answer.
@@ -16,6 +24,17 @@ struct AIRenderLive: Equatable {
     var dim: Bool
     var question: String?
     var questionImage: String? = nil
+    var guided = false
+    var key: String? = nil
+    var model: String? = nil
+    var time: String? = nil
+}
+
+/// Messages from the answer page that the answer surface acts on.
+enum AIWebEvent {
+    case quote(String)
+    case note(title: String, markdown: String)
+    case drawStep(String)
 }
 
 // MARK: - Warm web view pool
@@ -119,6 +138,12 @@ struct AIAnswerWebView: UIViewRepresentable {
     var contentHeight: Binding<CGFloat>?
     /// Student tapped "Ask about this" on a text selection inside the answer.
     var onQuote: ((String) -> Void)? = nil
+    /// Notes / guided-step actions from the page.
+    var onEvent: ((AIWebEvent) -> Void)? = nil
+    /// Selection crop (data URL) + aspect, for check-line ink snippets.
+    var crop: (url: String, aspect: CGFloat)? = nil
+    /// One-shot JavaScript command (deduplicated by id).
+    var command: AIJSCommand? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -127,6 +152,9 @@ struct AIAnswerWebView: UIViewRepresentable {
         context.coordinator.attach(web: web, host: host)
         context.coordinator.height = contentHeight
         context.coordinator.onQuote = onQuote
+        context.coordinator.onEvent = onEvent
+        context.coordinator.crop = crop
+        context.coordinator.command = command
         context.coordinator.update(history: history, live: live, compact: compact)
         return web
     }
@@ -134,6 +162,9 @@ struct AIAnswerWebView: UIViewRepresentable {
     func updateUIView(_ web: WKWebView, context: Context) {
         context.coordinator.height = contentHeight
         context.coordinator.onQuote = onQuote
+        context.coordinator.onEvent = onEvent
+        context.coordinator.crop = crop
+        context.coordinator.command = command
         context.coordinator.update(history: history, live: live, compact: compact)
     }
 
@@ -149,6 +180,11 @@ struct AIAnswerWebView: UIViewRepresentable {
         private var host: AIWebHost?
         var height: Binding<CGFloat>?
         var onQuote: ((String) -> Void)?
+        var onEvent: ((AIWebEvent) -> Void)?
+        var crop: (url: String, aspect: CGFloat)?
+        var command: AIJSCommand?
+        private var sentCropURL: String?
+        private var sentCommandID: Int?
         private var sentHistory: [AIRenderTurn]?
         private var sentLive: AIRenderLive?
         private var sentCompact: Bool?
@@ -171,7 +207,7 @@ struct AIAnswerWebView: UIViewRepresentable {
         }
 
         func didReset() {
-            sentHistory = nil; sentLive = nil; sentCompact = nil; labelsSent = false
+            sentHistory = nil; sentLive = nil; sentCompact = nil; labelsSent = false; sentCropURL = nil
         }
 
         func update(history: [AIRenderTurn], live: AIRenderLive, compact: Bool) {
@@ -189,13 +225,22 @@ struct AIAnswerWebView: UIViewRepresentable {
                 js += "setLabels(\(Self.json(Self.labels)));setTheme(\(Self.json(Self.themePayload())));"
             }
             if sentCompact != pendingCompact {
-                js += "setCompact(\(pendingCompact ? "true" : "false"));"
+                // forceHeight: a reused web view must report its height again (card sizing).
+                js += "setCompact(\(pendingCompact ? "true" : "false"));forceHeight();"
                 sentCompact = pendingCompact
             }
+            if let c = crop, c.url != sentCropURL {
+                js += "setCrop(\(Self.json(c.url)), \(Double(c.aspect)));"
+                sentCropURL = c.url
+            }
             if sentHistory != pendingHistory {
-                let arr: [[String: String]] = pendingHistory.map { t in
-                    var d = ["role": t.role, "text": t.text]
+                let arr: [[String: Any]] = pendingHistory.map { t in
+                    var d: [String: Any] = ["role": t.role, "text": t.text]
                     if let img = t.image { d["image"] = img }
+                    if let v = t.time { d["time"] = v }
+                    if let v = t.model { d["model"] = v }
+                    if t.guided { d["guided"] = true }
+                    if let v = t.key { d["key"] = v }
                     return d
                 }
                 js += "setThread(\(Self.json(arr)));"
@@ -205,8 +250,16 @@ struct AIAnswerWebView: UIViewRepresentable {
                 var opts: [String: Any] = ["streaming": pendingLive.streaming, "dim": pendingLive.dim]
                 if let q = pendingLive.question { opts["question"] = q }
                 if let img = pendingLive.questionImage { opts["questionImage"] = img }
+                if pendingLive.guided { opts["guided"] = true }
+                if let v = pendingLive.key { opts["key"] = v }
+                if let v = pendingLive.model { opts["model"] = v }
+                if let v = pendingLive.time { opts["time"] = v }
                 js += "render(\(Self.json(pendingLive.markdown)), \(Self.json(opts)));"
                 sentLive = pendingLive
+            }
+            if let c = command, c.id != sentCommandID {
+                sentCommandID = c.id
+                js += c.js + ";"
             }
             if !js.isEmpty { web.evaluateJavaScript(js, completionHandler: nil) }
         }
@@ -222,6 +275,11 @@ struct AIAnswerWebView: UIViewRepresentable {
                 if abs(height.wrappedValue - h) > 8 { height.wrappedValue = h }
             case "quote":
                 if let text = body["text"] as? String { onQuote?(text) }
+            case "note":
+                let md = body["markdown"] as? String ?? ""
+                if !md.isEmpty { onEvent?(.note(title: body["title"] as? String ?? "", markdown: md)) }
+            case "drawStep":
+                onEvent?(.drawStep(body["text"] as? String ?? ""))
             case "link":
                 if let s = body["url"] as? String, let url = URL(string: s),
                    ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
@@ -247,7 +305,28 @@ struct AIAnswerWebView: UIViewRepresentable {
              "graphPending": AIL.a("Drawing graph…"),
              "graphInvalid": AIL.a("This graph could not be drawn."),
              "graph": AIL.a("Graph"),
-             "youAsked": AIL.a("You asked"),
+             "youAsked": AIL.a("You"),
+             "checking": AIL.a("Checking your lines…"),
+             "yourLines": AIL.a("Your lines"),
+             "correct": AIL.a("correct"),
+             "missing": AIL.a("missing"),
+             "wrong": AIL.a("wrong"),
+             "checkThis": AIL.a("Check this"),
+             "yes": AIL.t("Yes"),
+             "noFix": AIL.t("No, fix it"),
+             "writeIt": AIL.t("I'll write it"),
+             "smallHint": AIL.t("Small hint"),
+             "show": AIL.t("Show"),
+             "unlocksAfter": AIL.a("Unlocks after step {n}"),
+             "answerLabel": AIL.a("Answer"),
+             "hiddenAnswer": AIL.t("Hidden — finish first"),
+             "noteOnPage": AIL.t("Note on page"),
+             "firstAnswer": AIL.a("First answer"),
+             "steps": AIL.a("steps"),
+             "open": AIL.t("Open"),
+             "close": AIL.t("Close"),
+             "finalAnswerNote": AIL.a("Final answer"),
+             "stepWord": AIL.a("Step"),
              "hint": AIL.a("Hint"),
              "note": AIL.a("Note"),
              "warning": AIL.a("Watch out"),

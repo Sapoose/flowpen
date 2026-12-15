@@ -154,6 +154,12 @@ final class EditorTests: XCTestCase {
         undo.tap()
         XCTAssertTrue(redo.isEnabled, "Redo should be enabled after undo")
         redo.tap()
+
+        // Two-finger tap = undo, three-finger tap = redo (hand mode: fingers don't draw).
+        element("tool-hand").tap()
+        canvas.twoFingerTap()
+        sleep(1)
+        XCTAssertTrue(redo.isEnabled, "Two-finger tap should undo")
         XCTAssertEqual(app.state, .runningForeground)
     }
 
@@ -242,6 +248,17 @@ final class EditorTests: XCTestCase {
         sleep(1)
         XCTAssertEqual(totalPages(), before, "Inserting space must not add pages")
         shot("27-space")
+
+        // The new space is active: resize it with its bottom handle (undoable).
+        let handle = element("spaceResizeHandle")
+        if handle.waitForExistence(timeout: 3) {
+            handle.press(forDuration: 0.1, thenDragTo: handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 4)))
+            sleep(1)
+            shot("27b-space-resized")
+            XCTAssertEqual(totalPages(), before)
+            element("undoButton").tap()
+            sleep(1)
+        }
 
         // Long-press inside the new space offers "Remove space".
         point(0.5, 0.52).press(forDuration: 1.0)
@@ -367,6 +384,69 @@ final class EditorTests: XCTestCase {
         XCTAssertTrue(element("pagePill").exists)
         shot("34-heavy-ink")
         XCTAssertLessThan(Date().timeIntervalSince(start), 300, "Stress run took too long")
+    }
+
+    func test9_ViewOptions() throws {
+        // Dark PDF / dim paper are GPU-composited page tones (screenshots for visual review).
+        for (label, shotName) in [("Dark PDF", "35-dark-pdf"), ("Dim paper", "36-dim-paper"), ("Original", "")] {
+            element("moreMenu").tap()
+            let picker = element("pageTonePicker")
+            guard picker.waitForExistence(timeout: 3) else { break }
+            picker.tap()
+            let option = app.buttons[label]
+            if option.waitForExistence(timeout: 3) { option.tap() } else { dismissPopover() }
+            sleep(1)
+            if !shotName.isEmpty { shot(shotName) }
+        }
+        // Floating style still works.
+        element("moreMenu").tap()
+        let style = element("chromeStylePicker")
+        if style.waitForExistence(timeout: 3) {
+            style.tap()
+            let floating = app.buttons["Floating"]
+            if floating.waitForExistence(timeout: 3) { floating.tap() }
+            sleep(1)
+            shot("37-floating-chrome")
+            element("moreMenu").tap()
+            if element("chromeStylePicker").waitForExistence(timeout: 3) {
+                element("chromeStylePicker").tap()
+                if app.buttons["Bar"].waitForExistence(timeout: 3) { app.buttons["Bar"].tap() }
+            }
+        }
+        XCTAssertTrue(element("pagePill").waitForExistence(timeout: 5))
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    func test10_LassoStripAndPocket() throws {
+        XCTAssertTrue(element("pocketButton").waitForExistence(timeout: 5), "Pocket button missing")
+
+        stroke(from: (0.30, 0.42), to: (0.60, 0.44))
+        stroke(from: (0.30, 0.50), to: (0.60, 0.52))
+        XCTAssertTrue(waitForStrokeCount { $0 >= 2 })
+        let base = strokeCount()
+
+        // Lasso (straight drag = rectangle) → action strip.
+        element("tool-lasso").tap()
+        stroke(from: (0.24, 0.38), to: (0.66, 0.56))
+        XCTAssertTrue(element("lassoStrip").waitForExistence(timeout: 3), "Lasso action strip did not appear")
+        shot("38-lasso-strip")
+
+        element("lassoDuplicate").tap()
+        XCTAssertTrue(waitForStrokeCount { $0 == base + 2 }, "Duplicate should add 2 strokes, got \(strokeCount())")
+
+        element("lassoColor").tap()
+        if element("lassoColor-2").waitForExistence(timeout: 2) { element("lassoColor-2").tap() }
+        sleep(1)
+        shot("39-lasso-recolor")
+        if element("lassoColorBack").exists { element("lassoColorBack").tap() }
+
+        element("lassoDelete").tap()
+        XCTAssertTrue(waitForStrokeCount { $0 == base }, "Delete should remove the duplicates, got \(strokeCount())")
+        XCTAssertTrue(element("undoToast").waitForExistence(timeout: 2), "Delete should offer an Undo toast")
+
+        element("undoButton").tap()
+        XCTAssertTrue(waitForStrokeCount { $0 == base + 2 }, "Undo should restore the deleted strokes")
+        XCTAssertEqual(app.state, .runningForeground)
     }
 
     func test5_DockLeft() throws {

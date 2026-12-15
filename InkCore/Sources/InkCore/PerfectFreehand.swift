@@ -96,6 +96,32 @@ public struct InkStrokeOptions {
                          end: InkTaperOptions(cap: true, taper: .none))
     }
 
+    /// Ballpoint: little pressure response, round caps.
+    public static func ballpoint(width: Double = 2.2) -> InkStrokeOptions {
+        var o = pen(width: width)
+        o.thinning = 0.15
+        o.streamline = 0.5
+        return o
+    }
+
+    /// Pencil: mild pressure response; the app renders it slightly translucent.
+    public static func pencil(width: Double = 2) -> InkStrokeOptions {
+        var o = pen(width: width)
+        o.thinning = 0.3
+        o.smoothing = 0.6
+        return o
+    }
+
+    /// Options for a stroke tool.
+    public static func forTool(_ tool: InkTool, width: Double) -> InkStrokeOptions {
+        switch tool {
+        case .pen: return pen(width: width)
+        case .highlighter: return highlighter(width: width)
+        case .ballpoint: return ballpoint(width: width)
+        case .pencil: return pencil(width: width)
+        }
+    }
+
     /// Recommended highlighter: constant width, no thinning, flat caps.
     public static func highlighter(width: Double = 14) -> InkStrokeOptions {
         InkStrokeOptions(size: width, thinning: 0, smoothing: 0.5, streamline: 0.5,

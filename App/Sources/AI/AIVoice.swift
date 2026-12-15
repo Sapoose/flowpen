@@ -64,6 +64,7 @@ final class AISpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         var s = md
         let rules: [(String, String)] = [
             ("```graph[\\s\\S]*?```", ""),
+            ("```check[\\s\\S]*?```", ""),
             ("```[\\s\\S]*?```", ""),
             ("\\\\frac\\{([^{}]*)\\}\\{([^{}]*)\\}", "$1 / $2"),
             ("\\\\sqrt\\{([^{}]*)\\}", "√ $1"),

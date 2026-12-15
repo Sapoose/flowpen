@@ -266,6 +266,25 @@
     });
     ctx.restore();
 
+    // Screen-space curve samples, used to keep point labels off the curves.
+    var curvePts = [];
+    samples.forEach(function (pts) {
+      pts.forEach(function (p) { if (!isNaN(p[1])) curvePts.push([sx(p[0]), sy(p[1])]); });
+    });
+    var placed = [];
+    function labelScore(r) {
+      var score = 0, pad = 3;
+      if (r.x < L || r.x + r.w > L + pw || r.y < T || r.y + r.h > T + ph) score += 1000;
+      for (var i = 0; i < curvePts.length; i++) {
+        var c = curvePts[i];
+        if (c[0] >= r.x - pad && c[0] <= r.x + r.w + pad && c[1] >= r.y - pad && c[1] <= r.y + r.h + pad) score += 10;
+      }
+      placed.forEach(function (q) {
+        if (r.x < q.x + q.w && r.x + r.w > q.x && r.y < q.y + q.h && r.y + r.h > q.y) score += 200;
+      });
+      return score;
+    }
+
     // Key points: dashed drop line to the x-axis, 9pt ring (surface fill, 2pt AI line), mono label.
     (spec.points || []).slice(0, 12).forEach(function (pt) {
       var x = +pt.x, y = +pt.y;
@@ -284,11 +303,21 @@
       var label = (pt.label ? String(pt.label).slice(0, 18) + " " : "") + "(" + fmtPt(x) + ", " + fmtPt(y) + ")";
       label = label.toLocaleUpperCase();
       ctx.font = "500 10px " + mono;
-      ctx.fillStyle = primary; ctx.textBaseline = "bottom";
-      var tw = ctx.measureText(label).width;
-      var left = px + 8 + tw > L + pw;
-      ctx.textAlign = left ? "right" : "left";
-      var lx = left ? px - 8 : px + 8, ly = Math.max(T + 12, py - 5);
+      ctx.fillStyle = primary; ctx.textBaseline = "top"; ctx.textAlign = "left";
+      var tw = ctx.measureText(label).width, th = 12;
+      // Try 8 spots around the point; keep the one that covers the fewest curve samples.
+      var cands = [
+        [8, -th - 6], [-8 - tw, -th - 6], [8, 6], [-8 - tw, 6],
+        [10, -th / 2], [-10 - tw, -th / 2], [-tw / 2, -th - 10], [-tw / 2, 10]
+      ];
+      var best = null;
+      cands.forEach(function (c) {
+        var r = { x: px + c[0], y: py + c[1], w: tw, h: th };
+        var sc = labelScore(r);
+        if (!best || sc < best.s) best = { r: r, s: sc };
+      });
+      placed.push(best.r);
+      var lx = best.r.x, ly = best.r.y;
       // Halo in the block colour keeps the label legible where it crosses a curve or grid line.
       ctx.lineWidth = 3; ctx.lineJoin = "round"; ctx.strokeStyle = cssVar("--surface-sunken");
       ctx.strokeText(label, lx, ly);

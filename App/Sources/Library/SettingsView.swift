@@ -1,9 +1,35 @@
 import SwiftUI
 
-/// Full-screen Settings. Presented from the library gear and from the editor's More menu
-/// (UIKit host, see `EditorController.presentSettings`), so it keeps a plain `init()`.
+/// Full-screen Settings: categories on the left, detail on the right (one column when narrow).
+/// Presented from the library gear and from the editor's More menu (UIKit host,
+/// see `EditorController.presentSettings`), so it keeps a plain `init()`.
 @MainActor
 struct SettingsView: View {
+    enum Category: String, CaseIterable, Identifiable {
+        case general, pencil, ai, library, storage, about
+        var id: String { rawValue }
+        var title: LocalizedStringKey {
+            switch self {
+            case .general: return "General"
+            case .pencil: return "Pencil & Ink"
+            case .ai: return "AI Tutor"
+            case .library: return "Library"
+            case .storage: return "Storage & Backup"
+            case .about: return "About"
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .general: return "gearshape"
+            case .pencil: return "pencil.tip"
+            case .ai: return "sparkles"
+            case .library: return "books.vertical"
+            case .storage: return "externaldrive"
+            case .about: return "info.circle"
+            }
+        }
+    }
+
     @ObservedObject private var settings: AppSettings
     @ObservedObject private var store = LibraryStore.shared
     @Environment(\.dismiss) private var dismiss
@@ -11,11 +37,21 @@ struct SettingsView: View {
     @AppStorage("appLanguageChoice") private var language = "system"
     @AppStorage("appearance") private var appearance = "system"
     @AppStorage("libraryCoverStyle") private var coverStyle = "pages"
+    @AppStorage("defaultPaper") private var defaultPaper = PaperStyle.lined.rawValue
+    @AppStorage("defaultPageSize") private var defaultPageSize = PageSizeChoice.a4p.rawValue
+    @AppStorage("librarySort") private var librarySort = LibrarySort.recent.rawValue
+    @AppStorage("libraryLayout") private var libraryLayout = "grid"
     @AppStorage(OnboardingView.doneKey) private var onboardingDone = false
 
+    @State private var category: Category = .general
+    @State private var showDetailCompact = false
+    @State private var showTrash = false
     @State private var languageChanged = false
     @State private var toolsReset = false
-    @State private var storageBytes: Int64?
+    @State private var usage: StorageUsage?
+    @State private var backupProgress: Double?
+    @State private var backupError: String?
+    @State private var thumbsCleared = false
 
     /// UserDefaults keys of the editor's remembered tool options (EditorToolState).
     private static let toolKeys = ["editor.penColor", "editor.penWidth", "editor.hlColor",
@@ -28,24 +64,37 @@ struct SettingsView: View {
     var body: some View {
         VStack(spacing: 0) {
             topBar
-            Form {
-                pencilSection
-                AISettingsSection()
-                appearanceSection
-                languageSection
-                storageSection
-                aboutSection
+            GeometryReader { geo in
+                if geo.size.width >= 700 {
+                    HStack(spacing: 0) {
+                        categoryList(compact: false)
+                            .frame(width: 270)
+                        Rectangle().fill(Theme.Colors.rule).frame(width: 1)
+                        detail
+                    }
+                } else if showDetailCompact {
+                    VStack(spacing: 0) {
+                        Button { withAnimation(Theme.Motion.snappy) { showDetailCompact = false; showTrash = false } } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "chevron.left").font(.system(size: 14, weight: .semibold))
+                                L("Settings").font(Theme.Font.subhead)
+                                Spacer()
+                            }
+                            .foregroundStyle(Theme.Colors.textPrimary)
+                            .padding(.horizontal, Theme.Space.l)
+                            .frame(height: 44)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("settingsBack")
+                        detail
+                    }
+                } else {
+                    categoryList(compact: true)
+                }
             }
-            .formStyle(.grouped)
-            .labelStyle(SettingsLabelStyle())
-            .scrollContentBackground(.hidden)
-            .listSectionSpacing(.compact)
-            .frame(maxWidth: 700)
-            .frame(maxWidth: .infinity)
-            .background(Theme.Colors.bg)
         }
         .background(Theme.Colors.bg.ignoresSafeArea())
-        .task { await loadStorage() }
+        .task { await loadUsage() }
         .accessibilityIdentifier("settingsSheet")
     }
 
@@ -61,10 +110,10 @@ struct SettingsView: View {
             Button { dismiss() } label: {
                 L("Done")
                     .font(Theme.Font.subhead)
-                    .foregroundStyle(Theme.Colors.onAccent)
+                    .foregroundStyle(LibraryColors.onPrimary)
                     .padding(.horizontal, 16)
                     .frame(height: 34)
-                    .background(Theme.Colors.accent,
+                    .background(LibraryColors.primaryFill,
                                 in: RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
@@ -78,6 +127,88 @@ struct SettingsView: View {
         .frame(height: Theme.Size.topBarHeight + 8)
         .background(Theme.Colors.bg)
         .ruleBelow()
+    }
+
+    // MARK: Categories
+
+    private func categoryList(compact: Bool) -> some View {
+        ScrollView {
+            VStack(spacing: 4) {
+                ForEach(Category.allCases) { c in
+                    let selected = !compact && category == c
+                    Button {
+                        withAnimation(Theme.Motion.snappy) {
+                            category = c
+                            showTrash = false
+                            if compact { showDetailCompact = true }
+                        }
+                    } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: c.symbol)
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(c == .ai ? Theme.Colors.aiLine : Theme.Colors.textPrimary)
+                                .frame(width: 30, height: 30)
+                                .background(Theme.Colors.surfaceSunken,
+                                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(Theme.Colors.ruleSoft, lineWidth: 1))
+                            L(c.title)
+                                .font(.system(size: 15, weight: selected ? .semibold : .regular))
+                                .foregroundStyle(Theme.Colors.textPrimary)
+                            Spacer(minLength: 4)
+                            if compact {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(Theme.Colors.textTertiary)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 48)
+                        .background(selected ? Theme.Colors.accentSoft : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .accessibilityIdentifier("settingsCat-\(c.rawValue)")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(12)
+        }
+        .background(Theme.Colors.bg)
+    }
+
+    @ViewBuilder
+    private var detail: some View {
+        Group {
+            switch category {
+            case .general:
+                form { appearanceSection; languageSection }
+            case .pencil:
+                form { pencilSection }
+            case .ai:
+                form { AISettingsSection() }
+            case .library:
+                form { librarySection }
+            case .storage:
+                if showTrash { trashPage } else { form { usageSection; backupSection; trashSection; cacheSection } }
+            case .about:
+                form { aboutSection }
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func form<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        Form { content() }
+            .formStyle(.grouped)
+            .labelStyle(SettingsLabelStyle())
+            .scrollContentBackground(.hidden)
+            .listSectionSpacing(.compact)
+            .frame(maxWidth: 700)
+            .frame(maxWidth: .infinity)
+            .background(Theme.Colors.bg)
     }
 
     // MARK: Sections
@@ -162,7 +293,15 @@ struct SettingsView: View {
             .pickerStyle(.menu)
             .accessibilityIdentifier("appearancePicker")
             .listRowBackground(Theme.Colors.surface)
+        } header: {
+            sectionHeader("Appearance")
+        } footer: {
+            L("PDF pages always stay paper-white, even in dark mode.")
+        }
+    }
 
+    private var librarySection: some View {
+        Section {
             Picker(selection: $coverStyle) {
                 L("First page").tag("pages")
                 L("Cloth cover").tag("covers")
@@ -174,10 +313,46 @@ struct SettingsView: View {
             .pickerStyle(.menu)
             .accessibilityIdentifier("coverStylePicker")
             .listRowBackground(Theme.Colors.surface)
+
+            Picker(selection: $libraryLayout) {
+                L("Grid").tag("grid")
+                L("List").tag("list")
+            } label: {
+                Label { rowTitle("Layout", detail: nil) } icon: { Image(systemName: "list.bullet") }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("layoutPicker")
+            .listRowBackground(Theme.Colors.surface)
+
+            Picker(selection: $librarySort) {
+                ForEach(LibrarySort.allCases) { s in L(s.title).tag(s.rawValue) }
+            } label: {
+                Label { rowTitle("Default sort", detail: nil) } icon: { Image(systemName: "arrow.up.arrow.down") }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("defaultSortPicker")
+            .listRowBackground(Theme.Colors.surface)
+
+            Picker(selection: $defaultPaper) {
+                ForEach(PaperStyle.allCases) { p in L(p.title).tag(p.rawValue) }
+            } label: {
+                Label {
+                    rowTitle("Default paper", detail: "Used when you create a new notebook.")
+                } icon: { Image(systemName: "doc.plaintext") }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("defaultPaperPicker")
+            .listRowBackground(Theme.Colors.surface)
+
+            Picker(selection: $defaultPageSize) {
+                ForEach(PageSizeChoice.allCases) { c in L(c.title).tag(c.rawValue) }
+            } label: {
+                Label { rowTitle("Default page size", detail: nil) } icon: { Image(systemName: "doc") }
+            }
+            .pickerStyle(.menu)
+            .listRowBackground(Theme.Colors.surface)
         } header: {
-            sectionHeader("Appearance")
-        } footer: {
-            L("PDF pages always stay paper-white, even in dark mode.")
+            sectionHeader("Library")
         }
     }
 
@@ -219,23 +394,171 @@ struct SettingsView: View {
         }
     }
 
-    private var storageSection: some View {
+    // MARK: Storage & Backup
+
+    private var usageSection: some View {
         Section {
-            HStack(spacing: 0) {
-                stat(value: "\(store.notebooks.count)", label: "Notebooks")
-                statDivider
-                stat(value: "\(store.notebooks.reduce(0) { $0 + $1.pageCount })", label: "Pages")
-                statDivider
-                stat(value: storageBytes.map(Self.formatBytes) ?? "—", label: "On this iPad")
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 0) {
+                    stat(value: "\(store.notebooks.count)", label: "Notebooks")
+                    statDivider
+                    stat(value: "\(store.notebooks.reduce(0) { $0 + $1.pageCount })", label: "Pages")
+                    statDivider
+                    stat(value: usage.map { Self.formatBytes($0.total) } ?? "—", label: "On this iPad")
+                }
+                if let usage, usage.total > 0 {
+                    UsageBar(usage: usage)
+                    UsageLegend(usage: usage)
+                }
             }
             .padding(.vertical, 6)
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("storageStats")
             .listRowBackground(Theme.Colors.surface)
         } header: {
             sectionHeader("Storage")
+        }
+    }
+
+    private var backupSection: some View {
+        Section {
+            Button {
+                startBackup()
+            } label: {
+                HStack {
+                    Label {
+                        rowTitle("Export all notebooks…",
+                                 detail: "A zip with one PDF per notebook, sorted by subject. Save it to Files.")
+                    } icon: { Image(systemName: "square.and.arrow.up.on.square") }
+                    Spacer(minLength: 8)
+                    if let p = backupProgress {
+                        ProgressView(value: p).progressViewStyle(.circular)
+                    } else {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.Colors.textTertiary)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(backupProgress != nil || store.notebooks.isEmpty)
+            .accessibilityIdentifier("exportAllButton")
+            .listRowBackground(Theme.Colors.surface)
+
+            if let backupError {
+                Label {
+                    Text(backupError).font(Theme.Font.footnote).foregroundStyle(Theme.Colors.danger)
+                } icon: { Image(systemName: "exclamationmark.triangle") }
+                .listRowBackground(Theme.Colors.surface)
+            }
+        } header: {
+            sectionHeader("Backup")
         } footer: {
-            L("Notebooks live on this iPad. Export one as a PDF from its long-press menu in the library.")
+            L("Notebooks live on this iPad. Export a backup now and then.")
+        }
+    }
+
+    private var trashSection: some View {
+        Section {
+            Button {
+                withAnimation(Theme.Motion.snappy) { showTrash = true }
+            } label: {
+                HStack {
+                    Label { rowTitle("Recently Deleted", detail: "Notebooks stay here for 30 days.") }
+                        icon: { Image(systemName: "trash") }
+                    Spacer()
+                    if !store.trashed.isEmpty {
+                        Text("\(store.trashed.count)")
+                            .font(Theme.Font.number)
+                            .foregroundStyle(Theme.Colors.textTertiary)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.Colors.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("settingsTrashButton")
+            .listRowBackground(Theme.Colors.surface)
+        }
+    }
+
+    private var cacheSection: some View {
+        Section {
+            Button {
+                clearThumbnails()
+            } label: {
+                HStack {
+                    Label {
+                        rowTitle("Clear preview cache", detail: "Page previews are rebuilt when you open the library.")
+                    } icon: { Image(systemName: "photo.stack") }
+                    Spacer()
+                    if thumbsCleared {
+                        Image(systemName: "checkmark").foregroundStyle(Theme.Colors.success)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("clearThumbsButton")
+            .listRowBackground(Theme.Colors.surface)
+        }
+    }
+
+    private var trashPage: some View {
+        VStack(spacing: 0) {
+            Button { withAnimation(Theme.Motion.snappy) { showTrash = false } } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.left").font(.system(size: 14, weight: .semibold))
+                    L("Storage & Backup").font(Theme.Font.subhead)
+                    Spacer()
+                }
+                .foregroundStyle(Theme.Colors.textPrimary)
+                .padding(.horizontal, Theme.Space.xl)
+                .frame(height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("trashBack")
+            ScrollView {
+                TrashManager()
+                    .padding(.horizontal, Theme.Space.xl)
+                    .padding(.bottom, Theme.Space.xl)
+                    .frame(maxWidth: 700)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .background(Theme.Colors.bg)
+    }
+
+    private func startBackup() {
+        backupError = nil
+        backupProgress = 0
+        Task {
+            do {
+                let url = try await BackupExporter.exportAll(store: store) { p in
+                    Task { @MainActor in backupProgress = p }
+                }
+                backupProgress = nil
+                SharePresenter.present(url: url)
+            } catch {
+                backupProgress = nil
+                backupError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+        }
+    }
+
+    private func clearThumbnails() {
+        let ids = store.notebooks.map(\.id)
+        let urls = ids.map { store.coverURL(for: $0) }
+        CoverCache.removeAll()
+        Task {
+            await Task.detached(priority: .utility) {
+                for u in urls { try? FileManager.default.removeItem(at: u) }
+            }.value
+            withAnimation(Theme.Motion.fade) { thumbsCleared = true }
+            await loadUsage()
         }
     }
 
@@ -328,27 +651,91 @@ struct SettingsView: View {
         return "\(v) (\(b))"
     }
 
-    // MARK: Storage
+    // MARK: Usage
 
-    private func loadStorage() async {
+    private func loadUsage() async {
         let root = store.root
-        let bytes = await Task.detached(priority: .utility) { Self.folderSize(root) }.value
-        withAnimation(Theme.Motion.fade) { storageBytes = bytes }
+        let u = await Task.detached(priority: .utility) { Self.measure(root) }.value
+        withAnimation(Theme.Motion.fade) { usage = u }
     }
 
-    nonisolated private static func folderSize(_ url: URL) -> Int64 {
+    nonisolated private static func measure(_ url: URL) -> StorageUsage {
         let keys: [URLResourceKey] = [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey]
-        guard let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys) else { return 0 }
-        var total: Int64 = 0
+        var u = StorageUsage()
+        guard let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys) else { return u }
+        let rootCount = url.pathComponents.count
         for case let file as URL in walker {
             guard let v = try? file.resourceValues(forKeys: Set(keys)), v.isRegularFile == true else { continue }
-            total += Int64(v.totalFileAllocatedSize ?? v.fileAllocatedSize ?? 0)
+            let size = Int64(v.totalFileAllocatedSize ?? v.fileAllocatedSize ?? 0)
+            let comps = file.pathComponents.dropFirst(rootCount)
+            if comps.contains("ink") { u.ink += size }
+            else if comps.contains("ai") { u.ai += size }
+            else if file.lastPathComponent == "cover.jpg" { u.thumbs += size }
+            else { u.pdf += size }
         }
-        return total
+        return u
     }
 
     nonisolated private static func formatBytes(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}
+
+struct StorageUsage: Equatable {
+    var pdf: Int64 = 0
+    var ink: Int64 = 0
+    var ai: Int64 = 0
+    var thumbs: Int64 = 0
+    var total: Int64 { pdf + ink + ai + thumbs }
+}
+
+/// Stacked bar: PDFs (ink), handwriting (stone), AI answers (cobalt — AI only), previews (rule).
+private struct UsageBar: View {
+    let usage: StorageUsage
+    var body: some View {
+        GeometryReader { g in
+            let total = Double(max(usage.total, 1))
+            HStack(spacing: 2) {
+                seg(Double(usage.pdf) / total, g.size.width, UsageLegend.pdfColor)
+                seg(Double(usage.ink) / total, g.size.width, UsageLegend.inkColor)
+                seg(Double(usage.ai) / total, g.size.width, UsageLegend.aiColor)
+                seg(Double(usage.thumbs) / total, g.size.width, UsageLegend.thumbColor)
+            }
+        }
+        .frame(height: 8)
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+    }
+    @ViewBuilder
+    private func seg(_ fraction: Double, _ width: CGFloat, _ color: Color) -> some View {
+        if fraction > 0.002 { Rectangle().fill(color).frame(width: max(3, width * fraction)) }
+    }
+}
+
+private struct UsageLegend: View {
+    let usage: StorageUsage
+    static let pdfColor = Theme.Colors.textPrimary
+    static let inkColor = Color(hex: 0x8A8478)
+    static let aiColor = Theme.Colors.ai
+    static let thumbColor = Theme.Colors.rule
+
+    var body: some View {
+        HStack(spacing: 14) {
+            item("PDFs", usage.pdf, Self.pdfColor)
+            item("Handwriting", usage.ink, Self.inkColor)
+            item("AI answers", usage.ai, Self.aiColor)
+            item("Previews", usage.thumbs, Self.thumbColor)
+        }
+        .lineLimit(1)
+    }
+
+    private func item(_ title: LocalizedStringKey, _ bytes: Int64, _ color: Color) -> some View {
+        HStack(spacing: 5) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous).fill(color).frame(width: 8, height: 8)
+            L(title).font(.system(size: 11)).foregroundStyle(Theme.Colors.textSecondary)
+            Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(Theme.Colors.textTertiary)
+        }
     }
 }
 

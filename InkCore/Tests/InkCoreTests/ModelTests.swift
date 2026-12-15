@@ -115,4 +115,13 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(h.points.map { $0.pressure }, [0.5, 0.5])
         XCTAssertNil(InkStroke.fromLegacy(points: [], tool: .pen, color: .black, width: 2))
     }
+
+    func testPenTypesRoundTrip() throws {
+        let pts = (0..<20).map { InkPoint(x: Double($0) * 3, y: 10, pressure: 0.6, time: Double($0) / 100) }
+        let d = InkDrawing(strokes: InkTool.allCases.map { InkStroke(tool: $0, width: 2.5, points: pts) })
+        let back = try InkDrawing(serializedData: d.serializedData())
+        XCTAssertEqual(back.strokes.map(\.tool), InkTool.allCases)
+        for s in back.strokes { XCTAssertGreaterThan(s.outline().count, 4) }
+        XCTAssertLessThan(InkStrokeOptions.forTool(.ballpoint, width: 2).thinning, InkStrokeOptions.forTool(.pen, width: 2).thinning)
+    }
 }

@@ -100,8 +100,36 @@ enum InkRenderer {
     ///   - clip: only strokes whose bounds intersect it are drawn (spatial culling).
     ///   - faded: strokes drawn at 30 % (whole-stroke eraser preview).
     ///   - hidden: strokes not drawn (being dragged by the lasso).
+    /// Colour a stroke is shown in. Pencil is slightly translucent. `darkPage` (Dark PDF page tone,
+    /// display only): very dark ink becomes off-white #ECE7DD, very light pen ink is darkened, so
+    /// ink stays readable on the inverted page. Stored colours never change.
+    static func displayColor(_ c: InkColor, tool: InkTool, darkPage: Bool) -> (r: Double, g: Double, b: Double, a: Double) {
+        var r = c.red, g = c.green, b = c.blue
+        var a = c.alpha * (tool == .pencil ? 0.85 : 1)
+        if darkPage {
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            if lum < 0.25 {
+                r = 0xEC / 255.0; g = 0xE7 / 255.0; b = 0xDD / 255.0
+            } else if lum > 0.85 && tool != .highlighter {
+                r *= 0.6; g *= 0.6; b *= 0.6
+            }
+            if tool == .highlighter { a = min(1, a * 1.2) }
+        }
+        return (r, g, b, a)
+    }
+
+    static func uiColor(for stroke: InkStroke, darkPage: Bool) -> UIColor {
+        uiColor(stroke.color, tool: stroke.tool, darkPage: darkPage)
+    }
+
+    static func uiColor(_ c: InkColor, tool: InkTool, darkPage: Bool) -> UIColor {
+        let d = displayColor(c, tool: tool, darkPage: darkPage)
+        return UIColor(red: d.r, green: d.g, blue: d.b, alpha: d.a)
+    }
+
     static func draw(_ drawing: InkDrawing, in ctx: CGContext, clip: CGRect? = nil,
-                     cache: InkPathCache? = nil, faded: Set<UUID> = [], hidden: Set<UUID> = []) {
+                     cache: InkPathCache? = nil, faded: Set<UUID> = [], hidden: Set<UUID> = [],
+                     darkPage: Bool = false) {
         ctx.saveGState()
         defer { ctx.restoreGState() }
         var currentBlend: CGBlendMode = .normal
@@ -110,9 +138,9 @@ enum InkRenderer {
             if let clip, !stroke.bounds.cgRect.intersects(clip) { continue }
             let blend: CGBlendMode = stroke.tool == .highlighter ? .multiply : .normal
             if blend != currentBlend { ctx.setBlendMode(blend); currentBlend = blend }
-            let c = stroke.color
-            let alpha = c.alpha * (faded.contains(stroke.id) ? 0.3 : 1)
-            ctx.setFillColor(red: c.red, green: c.green, blue: c.blue, alpha: alpha)
+            let c = displayColor(stroke.color, tool: stroke.tool, darkPage: darkPage)
+            let alpha = c.a * (faded.contains(stroke.id) ? 0.3 : 1)
+            ctx.setFillColor(red: c.r, green: c.g, blue: c.b, alpha: alpha)
             ctx.addPath(path(for: stroke, cache: cache))
             ctx.fillPath(using: .winding)
         }
@@ -144,6 +172,7 @@ final class InkTiledLayer: CATiledLayer {
         var faded: Set<UUID> = []
         var hidden: Set<UUID> = []
         var generation = 0
+        var darkPage = false
     }
 
     private struct TileKey: Hashable {
@@ -210,7 +239,8 @@ final class InkTiledLayer: CATiledLayer {
         lock.unlock()
         let clip = ctx.boundingBoxOfClipPath
         if !s.drawing.isEmpty {
-            InkRenderer.draw(s.drawing, in: ctx, clip: clip, cache: cache, faded: s.faded, hidden: s.hidden)
+            InkRenderer.draw(s.drawing, in: ctx, clip: clip, cache: cache, faded: s.faded, hidden: s.hidden,
+                             darkPage: s.darkPage)
         }
         noteDrawn(clip, generation: s.generation)
     }
@@ -323,7 +353,10 @@ final class InkPageView: UIView {
         case ink(tool: InkTool, color: InkColor, width: Double)
         case erasePartial
         case eraseStroke
-        case lasso
+        /// Whole-stroke eraser that only removes highlighter strokes.
+        case eraseHighlighter
+        /// nil = everything, false = ink only, true = highlighter only.
+        case lasso(Bool?)
     }
 
     let pageID: UUID
@@ -337,7 +370,8 @@ final class InkPageView: UIView {
             // A tool change mid-gesture finishes the running gesture with the tool it began with.
             if gestureMode != nil { finishGesture(commit: true) }
             if case .lasso = oldValue { clearSelection() }
-            if oldValue == .eraseStroke { commitHeldErase() }
+            if oldValue == .eraseStroke || oldValue == .eraseHighlighter { commitHeldErase() }
+            hideHover()
             updateInputEnabled()
             if mode == .none { setScrollingEnabled(true); clearLive() }
         }
@@ -368,6 +402,23 @@ final class InkPageView: UIView {
     var onGestureEnd: (() -> Void)?
     /// After any drawing change (UI-test stroke counter).
     var onDrawingChanged: (() -> Void)?
+    /// Selection bounds (page coordinates) after a lasso selection changes; nil = no selection
+    /// or currently moving. Drives the lasso action strip.
+    var onSelectionChanged: ((CGRect?) -> Void)?
+    /// A lasso drag ended with the finger outside this page: (moved strokes in this page's
+    /// coordinates, finger location in this view). Return true if another page took them.
+    var onMoveOffPage: (([InkStroke], CGPoint) -> Bool)?
+    /// Text-line bounds (minY, maxY) near a page rect, for highlighter snapping (nil = none).
+    var lineSnap: ((CGRect) -> (CGFloat, CGFloat)?)?
+    var snapsHighlighterToText = true
+    /// Dark PDF page tone: display-only ink colour adaptation.
+    var darkPage = false {
+        didSet {
+            guard darkPage != oldValue else { return }
+            syncTiles(invalidate: nil)
+            refreshAllLevels()
+        }
+    }
 
     private var tiles: InkTiledLayer?
     private var generation = 0
@@ -409,6 +460,15 @@ final class InkPageView: UIView {
     private let trailFill = CAShapeLayer()
     private var trailPoints: [CGPoint] = []
     private var dragStart: InkVec?
+    private var eraseOnlyHighlighter = false
+    private var lassoFilter: Bool?
+    // Alignment guides while moving a selection
+    private let guideLayer = CAShapeLayer()
+    private var guideXs: [CGFloat] = []
+    private var guideYs: [CGFloat] = []
+    private var lastSnapKey = ""
+    // Pencil hover preview
+    private let hoverLayer = CAShapeLayer()
     private var dragCurrent: InkVec?
 
     init(pageID: UUID) {
@@ -427,7 +487,7 @@ final class InkPageView: UIView {
         lassoLayer.strokeColor = UIColor(white: 0.25, alpha: 0.8).cgColor
         lassoLayer.lineDashPattern = [5, 4]
         lassoLayer.actions = ["path": NSNull()]
-        selectionLayer.fillColor = UIColor(Theme.Colors.accent).withAlphaComponent(0.04).cgColor
+        selectionLayer.fillColor = UIColor.clear.cgColor
         selectionLayer.strokeColor = UIColor(Theme.Colors.accent).withAlphaComponent(0.75).cgColor
         selectionLayer.lineDashPattern = [6, 4]
         selectionLayer.lineJoin = .round
@@ -447,6 +507,15 @@ final class InkPageView: UIView {
         layer.addSublayer(selectionLayer)
         layer.addSublayer(trailEdge)
         layer.addSublayer(trailFill)
+        guideLayer.strokeColor = UIColor(Theme.Colors.accent).withAlphaComponent(0.7).cgColor
+        guideLayer.fillColor = nil
+        guideLayer.actions = ["path": NSNull(), "lineWidth": NSNull()]
+        layer.addSublayer(guideLayer)
+        hoverLayer.actions = ["path": NSNull(), "fillColor": NSNull(), "strokeColor": NSNull(), "opacity": NSNull()]
+        hoverLayer.isHidden = true
+        layer.addSublayer(hoverLayer)
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        addGestureRecognizer(hover)
         input.cancelsTouchesInView = true
         input.delaysTouchesBegan = false
         input.isEnabled = false
@@ -462,7 +531,7 @@ final class InkPageView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let tiles, tiles.frame != bounds { tiles.frame = bounds }
-        for l in [live, predicted, lassoLayer, selectionLayer, trailEdge, trailFill] where l.frame != bounds { l.frame = bounds }
+        for l in [live, predicted, lassoLayer, selectionLayer, trailEdge, trailFill, guideLayer, hoverLayer] where l.frame != bounds { l.frame = bounds }
         CATransaction.commit()
     }
 
@@ -491,7 +560,7 @@ final class InkPageView: UIView {
         onDrawingChanged?()
         generation += 1
         guard let tiles else { return }
-        tiles.state = InkTiledLayer.State(drawing: drawing, faded: faded, hidden: selectionHidden, generation: generation)
+        tiles.state = InkTiledLayer.State(drawing: drawing, faded: faded, hidden: selectionHidden, generation: generation, darkPage: darkPage)
         tiles.invalidate(rect)
     }
 
@@ -536,7 +605,7 @@ final class InkPageView: UIView {
         refreshTask = nil
         guard let old = tiles, superview != nil else { return }
         let fresh = makeTiledLayer()
-        fresh.state = InkTiledLayer.State(drawing: drawing, faded: faded, hidden: selectionHidden, generation: generation)
+        fresh.state = InkTiledLayer.State(drawing: drawing, faded: faded, hidden: selectionHidden, generation: generation, darkPage: darkPage)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.insertSublayer(fresh, below: old)
@@ -633,8 +702,9 @@ final class InkPageView: UIView {
         case .none: break
         case .ink(let tool, let color, let width): handleInk(phase, touch, event, tool: tool, color: color, width: width)
         case .erasePartial: handlePartialErase(phase, touch, event)
-        case .eraseStroke: handleStrokeErase(phase, touch, event)
-        case .lasso: handleLasso(phase, touch, event)
+        case .eraseStroke: handleStrokeErase(phase, touch, event, onlyHighlighter: false)
+        case .eraseHighlighter: handleStrokeErase(phase, touch, event, onlyHighlighter: true)
+        case .lasso(let filter): handleLasso(phase, touch, event, filter: filter)
         }
         if phase == .ended || phase == .cancelled {
             gestureMode = nil
@@ -651,7 +721,7 @@ final class InkPageView: UIView {
         case .none: break
         case .ink: if commit { commitLiveStroke() } else { clearLive() }
         case .erasePartial: endTrail(); if commit { finishEdit() } else { abandonPartial() }
-        case .eraseStroke: endTrail(); if commit { removeFaded(); onGestureEnd?() } else { unfade() }
+        case .eraseStroke, .eraseHighlighter: endTrail(); if commit { removeFaded(); onGestureEnd?() } else { unfade() }
         case .lasso: cancelLasso()
         }
         setScrollingEnabled(true)
@@ -665,9 +735,9 @@ final class InkPageView: UIView {
         sv.pinchGestureRecognizer?.isEnabled = on
     }
 
-    private func prepareLiveLayers(color: InkColor) {
+    private func prepareLiveLayers(color: InkColor, tool: InkTool) {
         let scale = UIScreen.main.scale * max(displayScale, 1)
-        let cg = color.uiColor.cgColor
+        let cg = InkRenderer.uiColor(color, tool: tool, darkPage: darkPage).cgColor
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for l in [live, predicted] {
@@ -685,9 +755,9 @@ final class InkPageView: UIView {
         switch phase {
         case .began:
             liveTool = tool; liveColor = color; liveWidth = width
-            filter = InkSmoothingFilter(parameters: tool == .pen ? .pen : .highlighter)
-            builder.reset(options: tool == .pen ? .pen(width: width) : .highlighter(width: width))
-            prepareLiveLayers(color: color)
+            filter = InkSmoothingFilter(parameters: tool == .highlighter ? .highlighter : .pen)
+            builder.reset(options: InkStrokeOptions.forTool(tool, width: width))
+            prepareLiveLayers(color: color, tool: tool)
             builder.add(filter.filter(pagePoint(touch)))
             updateLive(touch: touch, event: event)
         case .moved:
@@ -733,13 +803,14 @@ final class InkPageView: UIView {
         guard !inputs.isEmpty else { clearLive(); return }
         // Committed from exactly the live points (storage simplification happens at save time),
         // so the shape does not shift at pen-up.
-        let stroke = InkStroke(tool: liveTool, color: liveColor, width: liveWidth, points: inputs)
+        var stroke = InkStroke(tool: liveTool, color: liveColor, width: liveWidth, points: inputs)
+        if liveTool == .highlighter, snapsHighlighterToText { stroke = straightened(stroke) }
         let old = drawing
         drawing.strokes.append(stroke)
         let pending = CAShapeLayer()
         pending.frame = bounds
         pending.contentsScale = live.contentsScale
-        pending.fillColor = liveColor.uiColor.cgColor
+        pending.fillColor = InkRenderer.uiColor(for: stroke, darkPage: darkPage).cgColor
         pending.path = pathCache.path(for: stroke)
         pending.actions = ["path": NSNull(), "opacity": NSNull()]
         CATransaction.begin()
@@ -855,7 +926,9 @@ final class InkPageView: UIView {
     }
 
     /// Whole-stroke eraser: touched strokes turn 30 % instantly and are removed on lift.
-    private func handleStrokeErase(_ phase: InkInputGestureRecognizer.Phase, _ touch: UITouch, _ event: UIEvent?) {
+    private func handleStrokeErase(_ phase: InkInputGestureRecognizer.Phase, _ touch: UITouch, _ event: UIEvent?,
+                                   onlyHighlighter: Bool) {
+        eraseOnlyHighlighter = onlyHighlighter
         switch phase {
         case .began:
             commitHeldErase()
@@ -888,6 +961,7 @@ final class InkPageView: UIView {
         var dirty = CGRect.null
         for i in drawing.strokesHit(byEraserPath: path, radius: eraserRadius) {
             let s = drawing.strokes[i]
+            if eraseOnlyHighlighter && s.tool != .highlighter { continue }
             if faded.insert(s.id).inserted { dirty = dirty.union(s.bounds.cgRect) }
         }
         if !dirty.isNull { syncTiles(invalidate: dirty) }
@@ -906,11 +980,53 @@ final class InkPageView: UIView {
         let old = drawing
         let dirty = fadedBounds
         let gone = faded
+        fadeOut(drawing.strokes.filter { gone.contains($0.id) })
         drawing = InkDrawing(strokes: drawing.strokes.filter { !gone.contains($0.id) })
         faded = []
         syncTiles(invalidate: dirty)
         refreshAllLevels()
         onCommit?(old, drawing)
+    }
+
+    /// Calm erase: removed strokes fade from their 30 % preview to 0 while shrinking ~1 pt (150 ms).
+    private func fadeOut(_ strokes: [InkStroke]) {
+        guard !strokes.isEmpty, strokes.count <= 400 else { return }
+        let container = CALayer()
+        container.frame = bounds
+        let scale = min(UIScreen.main.scale * max(displayScale, 1), 12)
+        var r = CGRect.null
+        for s in strokes {
+            let l = CAShapeLayer()
+            l.frame = bounds
+            l.contentsScale = scale
+            l.path = pathCache.path(for: s)
+            l.fillColor = InkRenderer.uiColor(for: s, darkPage: darkPage).withAlphaComponent(CGFloat(s.color.alpha) * 0.3).cgColor
+            container.addSublayer(l)
+            r = r.union(s.bounds.cgRect)
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let tiles { layer.insertSublayer(container, above: tiles) } else { layer.addSublayer(container) }
+        CATransaction.commit()
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1; fade.toValue = 0
+        let shrink = CABasicAnimation(keyPath: "transform")
+        let k = r.width > 2 ? max(0.9, (r.width - 2) / r.width) : 1
+        var t = CATransform3DMakeTranslation(r.midX, r.midY, 0)
+        t = CATransform3DScale(t, k, k, 1)
+        t = CATransform3DTranslate(t, -r.midX, -r.midY, 0)
+        shrink.fromValue = CATransform3DIdentity
+        shrink.toValue = t
+        let group = CAAnimationGroup()
+        group.animations = [fade, shrink]
+        group.duration = UIAccessibility.isReduceMotionEnabled ? 0.01 : 0.15
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        group.fillMode = .forwards
+        group.isRemovedOnCompletion = false
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { container.removeFromSuperlayer() }
+        container.add(group, forKey: "fadeOut")
+        CATransaction.commit()
     }
 
     /// Commits a preview kept by the UI-test hook.
@@ -930,7 +1046,9 @@ final class InkPageView: UIView {
 
     // MARK: Lasso
 
-    private func handleLasso(_ phase: InkInputGestureRecognizer.Phase, _ touch: UITouch, _ event: UIEvent?) {
+    private func handleLasso(_ phase: InkInputGestureRecognizer.Phase, _ touch: UITouch, _ event: UIEvent?,
+                             filter: Bool?) {
+        lassoFilter = filter
         let loc = touch.preciseLocation(in: self)
         let p = InkVec(Double(loc.x), Double(loc.y))
         switch phase {
@@ -993,13 +1111,19 @@ final class InkPageView: UIView {
                            InkVec(box.maxX, box.maxY), InkVec(box.minX, box.maxY)]
             }
         }
-        let picked = drawing.strokes(inLasso: polygon)
+        var picked = drawing.strokes(inLasso: polygon)
+        if let onlyHL = lassoFilter { picked = picked.filter { (drawing.strokes[$0].tool == .highlighter) == onlyHL } }
         lassoPoints = []
         lassoLayer.path = nil
-        guard !picked.isEmpty else { return }
+        guard !picked.isEmpty else { notifySelection(); return }
         selection = Set(picked.map { drawing.strokes[$0].id })
         selectionOutline = polygon
         updateSelectionRect()
+        notifySelection()
+    }
+
+    private func notifySelection() {
+        onSelectionChanged?(selection.isEmpty || selectionRect.isNull ? nil : selectionRect)
     }
 
     /// Inside the drawn outline, or near the selected strokes.
@@ -1045,6 +1169,7 @@ final class InkPageView: UIView {
     }
 
     func clearSelection() {
+        let had = !selection.isEmpty
         selection = []
         selectionRect = .null
         selectionOutline = []
@@ -1052,6 +1177,8 @@ final class InkPageView: UIView {
         selectionLayer.path = nil
         lassoLayer.path = nil
         lassoPoints = []
+        guideLayer.path = nil
+        if had { onSelectionChanged?(nil) }
     }
 
     private func beginDrag(at p: InkVec) {
@@ -1066,13 +1193,15 @@ final class InkPageView: UIView {
             l.frame = bounds
             l.contentsScale = min(scale, 12)
             l.path = pathCache.path(for: s)
-            l.fillColor = s.color.uiColor.cgColor
+            l.fillColor = InkRenderer.uiColor(for: s, darkPage: darkPage).cgColor
             container.addSublayer(l)
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let tiles { layer.insertSublayer(container, above: tiles) } else { layer.insertSublayer(container, at: 0) }
         dragLayer = container
+        prepareGuides()
+        onSelectionChanged?(nil)                       // hide the action strip while moving
         CATransaction.commit()
         syncTiles(invalidate: selectionRect)          // hide originals in the tiles
     }
@@ -1080,7 +1209,7 @@ final class InkPageView: UIView {
     private func updateDrag(to p: InkVec) {
         guard let start = dragStart, let drag = dragLayer else { return }
         dragCurrent = p
-        let d = p - start
+        let d = snapped(p - start)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         drag.setAffineTransform(CGAffineTransform(translationX: d.x, y: d.y))
@@ -1090,11 +1219,30 @@ final class InkPageView: UIView {
 
     private func endDrag(at p: InkVec) {
         guard let start = dragStart else { return }
-        let delta = p - start
+        let delta = snapped(p - start)
         dragStart = nil
         dragCurrent = nil
+        guideLayer.path = nil
+        lastSnapKey = ""
         let oldRect = selectionRect
         let old = drawing
+        // Dragged beyond the page edge: hand the strokes to the page under the finger.
+        let finger = CGPoint(x: p.x, y: p.y)
+        if !bounds.contains(finger), let move = onMoveOffPage {
+            let moving = drawing.strokes.filter { selection.contains($0.id) }.map { $0.translated(by: delta) }
+            if !moving.isEmpty, move(moving, finger) {
+                let gone = selection
+                let drag = dragLayer
+                dragLayer = nil
+                drag?.removeFromSuperlayer()
+                drawing = InkDrawing(strokes: drawing.strokes.filter { !gone.contains($0.id) })
+                clearSelection()
+                selectionLayer.setAffineTransform(.identity)
+                syncTiles(invalidate: oldRect)
+                refreshAllLevels()
+                return              // the controller registers one undo step for both pages
+            }
+        }
         if delta.length > 0.01 {
             drawing = drawing.translating(strokeIDs: selection, by: delta)
             selectionOutline = selectionOutline.map { $0 + delta }
@@ -1103,6 +1251,7 @@ final class InkPageView: UIView {
         dragLayer = nil                             // tiles draw the moved strokes again
         selectionLayer.setAffineTransform(.identity)
         updateSelectionRect()
+        notifySelection()
         let dirty = oldRect.union(selectionRect)
         syncTiles(invalidate: dirty)
         refreshAllLevels()
@@ -1118,6 +1267,218 @@ final class InkPageView: UIView {
         }
         if old != drawing { onCommit?(old, drawing) }
     }
+
+    // MARK: Highlighter snap
+
+    /// A mostly horizontal highlighter stroke is straightened on lift: onto the text line under it
+    /// (vertical centre, height ≈ line height) when the page has a text layer, else onto its own
+    /// median y.
+    private func straightened(_ stroke: InkStroke) -> InkStroke {
+        let b = stroke.pointBounds
+        guard stroke.points.count >= 2, b.width > 24, b.height < max(14, b.width * 0.18) else { return stroke }
+        var y = stroke.points.map(\.y).sorted()[stroke.points.count / 2]
+        var width = stroke.width
+        if let line = lineSnap?(b.cgRect.insetBy(dx: 0, dy: -6)) {
+            y = Double((line.0 + line.1) / 2)
+            width = Double(max(8, min(40, line.1 - line.0 + 2)))
+        }
+        let x0 = b.minX, x1 = b.maxX
+        let t0 = stroke.points.first?.time ?? 0, t1 = stroke.points.last?.time ?? 0
+        let pts = [InkPoint(x: x0, y: y, pressure: 0.5, time: t0), InkPoint(x: x1, y: y, pressure: 0.5, time: t1)]
+        return InkStroke(id: stroke.id, tool: stroke.tool, color: stroke.color, width: width, points: pts)
+    }
+
+    // MARK: Selection actions (lasso strip)
+
+    var hasSelection: Bool { !selection.isEmpty }
+    var selectedStrokes: [InkStroke] { drawing.strokes.filter { selection.contains($0.id) } }
+    var selectionBounds: CGRect { selectionRect }
+
+    /// Closed lasso outline (page coordinates) of the current selection.
+    var selectionOutlinePath: CGPath? {
+        guard selectionOutline.count >= 3 else { return selectionRect.isNull ? nil : CGPath(rect: selectionRect, transform: nil) }
+        let m = CGMutablePath()
+        m.move(to: CGPoint(x: selectionOutline[0].x, y: selectionOutline[0].y))
+        for v in selectionOutline.dropFirst() { m.addLine(to: CGPoint(x: v.x, y: v.y)) }
+        m.closeSubpath()
+        return m
+    }
+
+    /// Replaces the drawing as an edit (registers undo via onCommit) and keeps a selection.
+    private func commitEdit(_ new: InkDrawing, select ids: Set<UUID>, outlineOffset: InkVec = .zero, removes: Bool) {
+        let old = drawing
+        let oldRect = selectionRect
+        if removes {
+            fadeOut(drawing.strokes.filter { !Set(new.strokes.map(\.id)).contains($0.id) })
+        }
+        drawing = new
+        selection = ids.filter { id in new.strokes.contains { $0.id == id } }
+        if selection.isEmpty { selectionOutline = [] } else { selectionOutline = selectionOutline.map { $0 + outlineOffset } }
+        updateSelectionRect()
+        syncTiles(invalidate: oldRect.union(selectionRect))
+        refreshAllLevels()
+        notifySelection()
+        if old != drawing { onCommit?(old, drawing) }
+    }
+
+    func deleteSelection() {
+        guard !selection.isEmpty else { return }
+        let gone = selection
+        commitEdit(InkDrawing(strokes: drawing.strokes.filter { !gone.contains($0.id) }), select: [], removes: true)
+        clearSelection()
+    }
+
+    func copySelection() {
+        guard !selection.isEmpty else { return }
+        InkClipboard.shared.strokes = selectedStrokes
+        UIPasteboard.general.string = nil
+    }
+
+    func cutSelection() {
+        copySelection()
+        deleteSelection()
+    }
+
+    /// Copies the selection 16 pt down-right and selects the copy.
+    func duplicateSelection() {
+        guard !selection.isEmpty else { return }
+        let offset = InkVec(16, 16)
+        let copies = selectedStrokes.map { s -> InkStroke in var c = s.translated(by: offset); c.id = UUID(); return c }
+        commitEdit(InkDrawing(strokes: drawing.strokes + copies), select: Set(copies.map(\.id)),
+                   outlineOffset: offset, removes: false)
+    }
+
+    /// Recolours the selected strokes (highlighters keep their translucency).
+    func recolorSelection(_ color: UIColor) {
+        guard !selection.isEmpty else { return }
+        var new = drawing
+        for i in new.strokes.indices where selection.contains(new.strokes[i].id) {
+            let alpha = new.strokes[i].tool == .highlighter ? Theme.Ink.highlighterAlpha : 1
+            new.strokes[i].color = InkColor(color.withAlphaComponent(alpha))
+        }
+        commitEdit(new, select: selection, removes: false)
+    }
+
+    /// Pastes the clipboard strokes, centred on `point` (page coordinates), and selects them.
+    func paste(at point: CGPoint) {
+        let clip = InkClipboard.shared.strokes
+        guard !clip.isEmpty else { return }
+        let b = InkDrawing(strokes: clip).bounds
+        let target = CGPoint(x: min(max(point.x, b.width / 2), bounds.width - b.width / 2),
+                             y: min(max(point.y, b.height / 2), bounds.height - b.height / 2))
+        let offset = InkVec(Double(target.x) - b.midX, Double(target.y) - b.midY)
+        let pasted = clip.map { s -> InkStroke in var c = s.translated(by: offset); c.id = UUID(); return c }
+        selectionOutline = []
+        commitEdit(InkDrawing(strokes: drawing.strokes + pasted), select: Set(pasted.map(\.id)), removes: false)
+    }
+
+    /// Adds strokes moved here from another page (cross-page lasso move); returns old/new drawing.
+    func receiveStrokes(_ strokes: [InkStroke]) -> (InkDrawing, InkDrawing) {
+        let old = drawing
+        drawing.strokes.append(contentsOf: strokes)
+        var r = CGRect.null
+        for s in strokes { r = r.union(s.bounds.cgRect) }
+        syncTiles(invalidate: r)
+        refreshAllLevels()
+        return (old, drawing)
+    }
+
+    // MARK: Alignment guides
+
+    /// Candidate lines: page edges + centre, and other strokes' bounds (capped for speed).
+    private func prepareGuides() {
+        var xs: [CGFloat] = [bounds.minX + 36, bounds.midX, bounds.maxX - 36]
+        var ys: [CGFloat] = [bounds.minY + 36, bounds.midY, bounds.maxY - 36]
+        for s in drawing.strokes.prefix(400) where !selection.contains(s.id) {
+            let b = s.bounds.cgRect
+            xs.append(b.minX); xs.append(b.maxX)
+            ys.append(b.minY); ys.append(b.maxY)
+        }
+        guideXs = xs
+        guideYs = ys
+    }
+
+    /// Snaps the moved selection's edges / centre to the nearest guide within ~6 pt on screen and
+    /// draws the guide lines (light haptic when a new snap engages).
+    private func snapped(_ d: InkVec) -> InkVec {
+        guard !selectionRect.isNull else { return d }
+        let tol = 6 / max(displayScale, 0.1)
+        let r = selectionRect.offsetBy(dx: d.x, dy: d.y)
+        func best(_ values: [CGFloat], _ lines: [CGFloat]) -> (CGFloat, CGFloat)? {
+            var bestDelta: CGFloat = .infinity, bestLine: CGFloat = 0
+            for v in values { for l in lines where abs(l - v) < abs(bestDelta) { bestDelta = l - v; bestLine = l } }
+            return abs(bestDelta) <= tol ? (bestDelta, bestLine) : nil
+        }
+        var out = d
+        let path = CGMutablePath()
+        var key = ""
+        if let (dx, x) = best([r.minX, r.midX, r.maxX], guideXs) {
+            out.x += Double(dx)
+            path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: bounds.height))
+            key += "x\(Int(x))"
+        }
+        if let (dy, y) = best([r.minY, r.midY, r.maxY], guideYs) {
+            out.y += Double(dy)
+            path.move(to: CGPoint(x: 0, y: y)); path.addLine(to: CGPoint(x: bounds.width, y: y))
+            key += "y\(Int(y))"
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        guideLayer.lineWidth = 1 / max(displayScale, 0.1)
+        guideLayer.path = key.isEmpty ? nil : path
+        CATransaction.commit()
+        if !key.isEmpty, key != lastSnapKey { UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6) }
+        lastSnapKey = key
+        return out
+    }
+
+    // MARK: Pencil hover
+
+    /// Apple Pencil hover (iPadOS 16.1+): eraser ring or pen tip preview at the hover location.
+    @objc private func handleHover(_ g: UIHoverGestureRecognizer) {
+        guard isInputReady else { hideHover(); return }
+        switch g.state {
+        case .began, .changed:
+            let p = g.location(in: self)
+            let scale = max(displayScale, 0.1)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            switch mode {
+            case .erasePartial, .eraseStroke, .eraseHighlighter:
+                let r = CGFloat(eraserRadius)
+                hoverLayer.path = UIBezierPath(ovalIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)).cgPath
+                hoverLayer.fillColor = UIColor(white: 1, alpha: 0.35).cgColor
+                hoverLayer.strokeColor = UIColor(white: 0.35, alpha: 0.6).cgColor
+                hoverLayer.lineWidth = 1 / scale
+            case .ink(let tool, let color, let width):
+                let r = CGFloat(max(width / 2, 1))
+                hoverLayer.path = UIBezierPath(ovalIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)).cgPath
+                hoverLayer.fillColor = InkRenderer.uiColor(color, tool: tool, darkPage: darkPage).withAlphaComponent(0.5).cgColor
+                hoverLayer.strokeColor = nil
+            default:
+                hoverLayer.path = nil
+            }
+            hoverLayer.isHidden = hoverLayer.path == nil
+            CATransaction.commit()
+        default:
+            hideHover()
+        }
+    }
+
+    private func hideHover() {
+        hoverLayer.isHidden = true
+        hoverLayer.path = nil
+    }
+}
+
+// MARK: - Ink clipboard
+
+/// In-app clipboard for lasso Copy / Cut / Paste (strokes keep full fidelity).
+@MainActor
+final class InkClipboard {
+    static let shared = InkClipboard()
+    var strokes: [InkStroke] = []
+    var hasStrokes: Bool { !strokes.isEmpty }
 }
 
 // MARK: - PencilKit bridge (migration + classic mode)
