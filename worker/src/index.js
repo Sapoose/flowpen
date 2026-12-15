@@ -20,7 +20,13 @@ const ROUTES = {
   similar: { tier: "sonnet", effort: "low" },
   custom: { tier: "sonnet", effort: "low" },
   followup: { tier: "sonnet", effort: "low" },
+  // Cheap pre-pass when a selection is made: what the model reads + what kind of content it is.
+  read: { tier: "haiku", effort: "low" },
 };
+
+// Free-of-quota request kinds have their own small daily caps.
+const READ_DAILY_LIMIT = 400;
+const RESUME_DAILY_LIMIT = 40;
 
 const MODE_INSTRUCTIONS = {
   solve: "Solve the selected problem step by step. Number the steps, keep each step short, and finish with a clearly marked final answer. If it is multiple choice, name the correct option and check it against the choices.",
@@ -33,9 +39,14 @@ const MODE_INSTRUCTIONS = {
   summarize: "Summarize the selected text in a few short bullet points that capture the key ideas a student needs to remember.",
   custom: "Answer the student's question about the selection.",
   followup: "Answer the student's follow-up question in the context of the conversation so far.",
+  read: "Do NOT solve anything. Reply with ONLY one fenced block with language `reading` containing JSON: {\"reading\": \"<one short line (max 90 chars) saying what the selection asks or contains, math in $...$>\", \"kind\": \"work\" | \"question\" | \"text\" | \"foreign\" | \"other\", \"lines\": <number of handwritten student lines, 0 if none>}. kind: work = a question together with the student's own handwritten work; question = an exercise/question without student work; text = explanatory prose, definition or theory; foreign = text mainly in a language different from the answer language; other = figure, cover page, unclear.",
 };
 
-function systemPrompt(lang, mode, pageInfo, followups) {
+const CHECK_FORMAT = "Start your answer with exactly one fenced block with language `check` containing JSON: {\"summary\": \"<short verdict, e.g. Almost — one step missing>\", \"lines\": [{\"text\": \"<the student's line as LaTeX, no $>\", \"status\": \"ok\" | \"missing\" | \"wrong\", \"reason\": \"<one short sentence>\", \"box\": [x0, y0, x1, y1]}]}. One entry per handwritten line of the student's work, top to bottom. box = that line's bounding box in IMAGE 1 (the crop) as fractions 0..1 of its width/height, origin top-left; omit box if you cannot locate the line. status missing = correct but incomplete (e.g. reasoning missing), wrong = contains an error. After the block, briefly show the corrected or missing step(s) in Markdown. If there is no handwritten student work in the selection, skip the block and say so in one sentence.";
+
+const GUIDED_FORMAT = "The student wants to try first. Structure the solution as steps: each step starts with a heading line `### Step N: <short title>` (use the answer language for the word Step), then on the next line `Hint: <one-sentence hint>` (also in the answer language, e.g. `İpucu:` in Turkish), then the step itself. Finish with one line starting with `**Final answer:**` (in the answer language). The app reveals steps one at a time.";
+
+function systemPrompt(lang, mode, pageInfo, followups, opts = {}) {
   const language = lang === "tr" ? "Turkish" : lang === "en" ? "English" : "the language the student writes in (default to the language of the document)";
   return [
     "You are FlowPen, a patient, precise study tutor inside an iPad PDF app.",
@@ -49,9 +60,13 @@ function systemPrompt(lang, mode, pageInfo, followups) {
     "- Be concise. Students read this next to the page; avoid preambles like 'Sure!' and do not repeat the question.",
     "- If the image is unreadable or the selection is unrelated to a question, say so in one sentence and ask them to circle again.",
     "- If you are not confident in a final answer, say so explicitly instead of guessing.",
+    "- If you are genuinely unsure how you read part of the handwriting or the image (an exponent, a sign, a digit), add one line `> [!check] <what you read, and the likely alternative>` right after the place where it matters. Use it only for real reading uncertainty, at most twice.",
+    "- Do not include programming code unless the subject is programming.",
     "",
     `Task: ${MODE_INSTRUCTIONS[mode] || MODE_INSTRUCTIONS.custom}`,
-    followups
+    opts.check && mode === "check" ? CHECK_FORMAT : "",
+    opts.guided && mode !== "read" ? GUIDED_FORMAT : "",
+    followups && mode !== "read"
       ? "\nAfter the answer, on its own lines, add exactly one fenced block with language `followups` containing a JSON array of 2-3 short, specific follow-up questions the student is likely to ask next about THIS answer (each under 60 characters, in the answer language). The app hides this block and shows them as suggestions. Example:\n```followups\n[\"Why does the sign change matter?\", \"Can you show the graph?\"]\n```"
       : "",
     "The student may send a photo of their own handwritten work or question as an image in a follow-up turn; read it like any other image of the page.",
@@ -109,23 +124,33 @@ export default {
 
     const lim = limits(env);
     const q = await readQuota(env, device);
-    if (q.total >= lim.total) return json({ error: "quota", used: q, limits: lim }, 429);
+    // Reading pre-passes and resumes of a dropped stream don't use the student's daily questions.
+    const free = mode === "read" ? "reads" : body.resume === true ? "resumes" : null;
+    if (mode === "read") tier = "haiku";
     let downgraded = false;
-    if (tier === "opus" && q.opus >= lim.opus) {
-      tier = "sonnet";
-      downgraded = true;
+    if (free) {
+      const cap = free === "reads" ? READ_DAILY_LIMIT : RESUME_DAILY_LIMIT;
+      if ((q[free] || 0) >= cap) return json({ error: "quota", used: q, limits: lim }, 429);
+      q[free] = (q[free] || 0) + 1;
+    } else {
+      if (q.total >= lim.total) return json({ error: "quota", used: q, limits: lim }, 429);
+      if (tier === "opus" && q.opus >= lim.opus) {
+        tier = "sonnet";
+        downgraded = true;
+      }
+      q.total += 1;
+      if (tier === "opus") q.opus += 1;
     }
-    q.total += 1;
-    if (tier === "opus") q.opus += 1;
     await writeQuota(env, device, q);
 
     const model = MODELS[tier];
     const effort = tier === "opus" ? "medium" : route.effort;
     const payload = {
       model,
-      max_tokens: tier === "haiku" ? 4096 : 16000,
+      max_tokens: mode === "read" ? 400 : tier === "haiku" ? 4096 : 16000,
       stream: true,
-      system: systemPrompt(body.lang, mode, typeof body.pageInfo === "string" ? body.pageInfo.slice(0, 2000) : "", body.followups === true),
+      system: systemPrompt(body.lang, mode, typeof body.pageInfo === "string" ? body.pageInfo.slice(0, 2000) : "",
+                           body.followups === true, { check: body.check === true, guided: body.guided === true }),
       messages: body.messages,
       output_config: { effort },
     };
@@ -147,8 +172,11 @@ export default {
 
     if (!upstream.ok) {
       // Give the request back to the user's quota when Anthropic fails.
-      q.total = Math.max(0, q.total - 1);
-      if (tier === "opus") q.opus = Math.max(0, q.opus - 1);
+      if (free) q[free] = Math.max(0, (q[free] || 0) - 1);
+      else {
+        q.total = Math.max(0, q.total - 1);
+        if (tier === "opus") q.opus = Math.max(0, q.opus - 1);
+      }
       await writeQuota(env, device, q);
       const text = await upstream.text();
       return json({ error: "upstream", status: upstream.status, detail: text.slice(0, 500) }, 502);
