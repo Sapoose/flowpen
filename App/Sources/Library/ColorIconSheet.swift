@@ -15,9 +15,6 @@ struct ColorIconSheet: View {
 
     var body: some View {
         sheetContent
-            .presentationDetents([.large])
-            .presentationDragIndicator(.visible)
-            .modifier(FormSizing())
             .accessibilityIdentifier("colorIconSheet")
     }
 
@@ -57,6 +54,8 @@ struct ColorIconSheet: View {
                 }
                 .padding(.horizontal, Theme.Space.xl)
                 .padding(.bottom, Theme.Space.xl)
+                .frame(maxWidth: 560)
+                .frame(maxWidth: .infinity)
             }
         }
         .background(Theme.Colors.bg)

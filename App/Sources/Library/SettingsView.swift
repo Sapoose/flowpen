@@ -100,8 +100,6 @@ struct SettingsView: View {
             .background(Theme.Colors.bg)
         }
         .background(Theme.Colors.bg)
-        .presentationDetents([.large])
-        .modifier(FormSizing())
         .alert(Text("Restart FlowPen to apply", tableName: "Library"), isPresented: $showRestart) {
             Button { showRestart = false } label: { L("OK") }
         }

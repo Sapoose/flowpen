@@ -48,6 +48,10 @@ struct AIOverlay: View {
                     AIAnswerContainer(controller: controller, size: geo.size)
                 }
 
+                if controller.historyPresented {
+                    historySideBar(in: geo.size)
+                }
+
                 if offlineBannerVisible && controller.isOffline {
                     // Bottom-center (portrait) / bottom-leading (landscape): never over the toolbar
                     // or the page pill. Only the pill itself takes touches.
@@ -62,9 +66,7 @@ struct AIOverlay: View {
                 }
             }
             .animation(Theme.Motion.smooth, value: offlineBannerVisible)
-        }
-        .sheet(isPresented: $controller.historyPresented) {
-            AIHistoryView(controller: controller)
+            .animation(Theme.Motion.smooth, value: controller.historyPresented)
         }
         .onAppear { if controller.isOffline { showOfflineBanner() } }
         .onChange(of: controller.isOffline) { offline in
@@ -79,6 +81,27 @@ struct AIOverlay: View {
                 dictation.stop()
             }
         }
+    }
+
+    // MARK: History side bar
+
+    private static let historyWidth: CGFloat = 340
+
+    /// Non-modal trailing side bar: the page stays readable and drawable beside it.
+    private func historySideBar(in size: CGSize) -> some View {
+        let top = Theme.Size.topBarHeight
+        let w = min(Self.historyWidth, size.width - 32)
+        let portrait = size.height > size.width
+        return AIHistoryView(controller: controller, closeOnOpen: {
+            // The docked answer (side panel / bottom sheet) would overlap the bar; the floating
+            // card in landscape can sit beside it.
+            portrait || controller.answerMode == .panel
+        })
+        .frame(width: w, height: max(200, size.height - top))
+        .background(Theme.Colors.surface)
+        .overlay(alignment: .leading) { AIHairline(vertical: true) }
+        .offset(x: size.width - w, y: top)
+        .transition(.move(edge: .trailing))
     }
 
     private func showOfflineBanner() {

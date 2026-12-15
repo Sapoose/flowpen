@@ -11,8 +11,6 @@ struct EditorView: View {
     @ObservedObject private var settings = AppSettings.shared
     @Environment(\.dismiss) private var dismiss
 
-    @State private var showSearch = false
-    @State private var showThumbnails = false
     @State private var showSettings = false
     @State private var toolbarDrag: CGSize = .zero
     @State private var isDraggingToolbar = false
@@ -39,9 +37,7 @@ struct EditorView: View {
                     Spacer(minLength: 0)
                 }
 
-                if showThumbnails {
-                    thumbnailsPanel
-                }
+                sidePanel
 
                 toolbar(size: geo.size)
 
@@ -54,7 +50,7 @@ struct EditorView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 .padding(20)
-                .padding(.trailing, showThumbnails && settings.toolbarDock == .left ? ThumbnailsPanel.width : 0)
+                .padding(.trailing, trailingPanelWidth)
                 .opacity(ai.chipsVisible ? 0 : 1)
                 .allowsHitTesting(!ai.chipsVisible)
                 .animation(Theme.Motion.fade, value: ai.chipsVisible)
@@ -83,7 +79,8 @@ struct EditorView: View {
         .background(Theme.Colors.canvas.ignoresSafeArea())
         .onChange(of: settings.toolbarDockRaw) { editor.applyTopInset() }
         .onDisappear { editor.saveAll(); ai.teardown() }
-        .sheet(isPresented: $showSettings) {
+        // Full screen with its own single Done; the editor underneath is untouched (same page/zoom).
+        .fullScreenCover(isPresented: $showSettings) {
             SettingsView()
         }
         .alert(Text("Remove this space?", tableName: "Editor"),
@@ -105,21 +102,49 @@ struct EditorView: View {
         }
     }
 
-    // MARK: Thumbnails side panel (non-modal; overlays the canvas edge)
+    // MARK: Side bars (non-modal; one at a time; overlay the canvas edge)
 
-    private var thumbnailsPanel: some View {
-        let trailing = settings.toolbarDock == .left     // keep clear of a left-docked toolbar
-        return ThumbnailsPanel(editor: editor) {
-            withAnimation(Theme.Motion.smooth) { showThumbnails = false }
+    /// Thumbnails go on the leading edge, search on the trailing edge (AI history is drawn by
+    /// AIOverlay on the trailing edge). Each moves to the other edge to avoid a side-docked toolbar.
+    private var thumbnailsOnTrailing: Bool { settings.toolbarDock == .left }
+    private var searchOnTrailing: Bool { settings.toolbarDock != .right }
+
+    @ViewBuilder
+    private var sidePanel: some View {
+        switch editor.activeSidePanel {
+        case .thumbnails:
+            ThumbnailsPanel(editor: editor) { closePanel() }
+                .editorSidePanel(trailing: thumbnailsOnTrailing)
+        case .search:
+            SearchPanel(editor: editor) { closePanel() }
+                .editorSidePanel(trailing: searchOnTrailing)
+        case .aiHistory, .none:
+            EmptyView()
         }
-        .overlay(alignment: trailing ? .leading : .trailing) {
-            Rectangle().fill(Theme.Colors.rule).frame(width: Theme.Line.rule)
+    }
+
+    private func closePanel() {
+        withAnimation(Theme.Motion.smooth) { editor.activeSidePanel = nil }
+    }
+
+    private func toggle(_ panel: EditorSidePanel) {
+        withAnimation(Theme.Motion.smooth) { editor.toggleSidePanel(panel) }
+    }
+
+    private var leadingPanelWidth: CGFloat {
+        switch editor.activeSidePanel {
+        case .thumbnails: return thumbnailsOnTrailing ? 0 : ThumbnailsPanel.width
+        case .search: return searchOnTrailing ? 0 : SearchPanel.width
+        default: return 0
         }
-        .elevation(.mid)
-        .padding(.top, Theme.Size.topBarHeight)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: trailing ? .trailing : .leading)
-        .ignoresSafeArea(edges: .bottom)
-        .transition(.move(edge: trailing ? .trailing : .leading).combined(with: .opacity))
+    }
+
+    private var trailingPanelWidth: CGFloat {
+        switch editor.activeSidePanel {
+        case .thumbnails: return thumbnailsOnTrailing ? ThumbnailsPanel.width : 0
+        case .search: return searchOnTrailing ? SearchPanel.width : 0
+        default: return 0
+        }
     }
 
     // MARK: Toolbar placement
@@ -132,8 +157,8 @@ struct EditorView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity,
                    alignment: dock == .top ? .top : (dock == .left ? .leading : .trailing))
             .padding(.top, dock == .top ? Theme.Size.topBarHeight + 12 : 0)
-            .padding(.leading, dock == .left ? 12 : (dock == .top && showThumbnails ? ThumbnailsPanel.width : 0))
-            .padding(.trailing, dock == .right ? 12 : 0)
+            .padding(.leading, dock == .left ? 12 : (dock == .top ? leadingPanelWidth : 0))
+            .padding(.trailing, dock == .right ? 12 : (dock == .top ? trailingPanelWidth : 0))
             .animation(Theme.Motion.smooth, value: dock)
     }
 
@@ -158,22 +183,17 @@ struct EditorView: View {
 
             BarIconButton(symbol: "magnifyingglass", id: "searchButton",
                           label: Text("Search", tableName: "Editor")) {
-                showSearch = true
-            }
-            .popover(isPresented: $showSearch, arrowEdge: .top) {
-                SearchPanel(editor: editor)
-                    .presentationCompactAdaptation(.popover)
+                toggle(.search)
             }
 
             BarIconButton(symbol: "square.grid.2x2", id: "thumbnailsButton",
                           label: Text("Pages", tableName: "Editor")) {
-                editor.saveAllInk()
-                withAnimation(Theme.Motion.smooth) { showThumbnails.toggle() }
+                toggle(.thumbnails)
             }
 
             BarIconButton(symbol: "bubble.left.and.text.bubble.right", id: "aiHistoryButton",
                           label: Text("AI history", tableName: "Editor"), tint: Theme.Colors.aiLine) {
-                ai.historyPresented = true
+                toggle(.aiHistory)
             }
 
             Menu {
@@ -184,6 +204,7 @@ struct EditorView: View {
                 }
                 .accessibilityIdentifier("insertBlankPage")
                 Button {
+                    editor.activeSidePanel = nil
                     showSettings = true
                 } label: {
                     Label { Text("Settings", tableName: "Editor") } icon: { Image(systemName: "gearshape") }

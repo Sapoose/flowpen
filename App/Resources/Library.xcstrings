@@ -690,6 +690,16 @@
           }
         }
       }
+    },
+    "Search": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ara"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

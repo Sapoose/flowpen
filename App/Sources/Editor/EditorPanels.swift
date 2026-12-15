@@ -187,29 +187,7 @@ struct ThumbnailsPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text("Pages", tableName: "Editor")
-                    .font(Theme.Font.eyebrow)
-                    .textCase(.uppercase)
-                    .tracking(0.8)
-                    .foregroundStyle(Theme.Colors.textSecondary)
-                Spacer()
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.Colors.textSecondary)
-                        .frame(width: 28, height: 28)
-                        .background(Theme.Colors.surfaceSunken, in: Circle())
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("thumbnailsClose")
-                .accessibilityLabel(Text("Close", tableName: "Editor"))
-            }
-            .padding(.leading, 14)
-            .padding(.trailing, 4)
-            .frame(height: 44)
+            SidePanelHeader(title: Text("Pages", tableName: "Editor"), closeID: "thumbnailsClose", onClose: onClose)
 
             jumpField
             Hairline()
@@ -330,13 +308,19 @@ struct ThumbnailCell: View {
 
 // MARK: - Search
 
+/// Non-modal trailing search side bar: field, results (page + snippet); tap jumps and highlights.
 struct SearchPanel: View {
     @ObservedObject var editor: EditorController
+    let onClose: () -> Void
     @State private var query = ""
     @FocusState private var focused: Bool
 
+    static let width: CGFloat = 300
+
     var body: some View {
         VStack(spacing: 0) {
+            SidePanelHeader(title: Text("Search", tableName: "Editor"), closeID: "searchClose", onClose: onClose)
+
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Theme.Colors.textTertiary)
                 TextField(String(localized: "Search in document", table: "Editor"), text: $query)
@@ -348,31 +332,26 @@ struct SearchPanel: View {
                     .accessibilityIdentifier("searchField")
                 if editor.isSearching {
                     ProgressView().controlSize(.small)
-                } else if !query.isEmpty {
-                    Button { query = ""; editor.clearSearchHighlights(); editor.searchResults = [] } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.Colors.textTertiary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text("Clear", tableName: "Editor"))
                 }
             }
-            .padding(.horizontal, 12)
-            .frame(height: 40)
+            .padding(.horizontal, 10)
+            .frame(height: 36)
             .background(Theme.Colors.surfaceSunken,
                         in: RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous)
                 .strokeBorder(Theme.Colors.rule, lineWidth: Theme.Line.rule))
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 10)
 
             Hairline()
 
             if editor.searchResults.isEmpty {
                 VStack {
-                    Spacer()
                     if query.trimmingCharacters(in: .whitespaces).count >= 2 && !editor.isSearching {
                         Text("No results", tableName: "Editor")
                             .font(Theme.Font.callout)
                             .foregroundStyle(Theme.Colors.textTertiary)
+                            .padding(.top, 24)
                     }
                     Spacer()
                 }
@@ -386,7 +365,7 @@ struct SearchPanel: View {
                         .foregroundStyle(Theme.Colors.textTertiary)
                     Spacer()
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 ScrollView {
                     LazyVStack(spacing: 0) {
@@ -399,8 +378,10 @@ struct SearchPanel: View {
                 }
             }
         }
-        .frame(width: 380, height: 480)
-        .background(Theme.Colors.surfaceRaised)
+        .frame(width: Self.width)
+        .background(Theme.Colors.surface)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("searchPanel")
         .onAppear { focused = true }
         .task(id: query) {
             try? await Task.sleep(nanoseconds: 350_000_000)
@@ -551,5 +532,54 @@ struct SpaceMenuView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("space-\(size.rawValue)")
+    }
+}
+
+// MARK: - Side panel chrome
+
+/// Header of every editor side bar: eyebrow title + exactly ONE close control.
+struct SidePanelHeader: View {
+    let title: Text
+    let closeID: String
+    let onClose: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            title
+                .font(Theme.Font.eyebrow)
+                .textCase(.uppercase)
+                .tracking(0.8)
+                .foregroundStyle(Theme.Colors.textSecondary)
+            Spacer()
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.Colors.textSecondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(closeID)
+            .accessibilityLabel(Text("Close", tableName: "Editor"))
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 2)
+        .frame(height: 44)
+    }
+}
+
+extension View {
+    /// Places a side bar below the top bar on one edge, with a 1 pt rule on its inner edge.
+    func editorSidePanel(trailing: Bool) -> some View {
+        self
+            .overlay(alignment: trailing ? .leading : .trailing) {
+                Rectangle().fill(Theme.Colors.rule).frame(width: Theme.Line.rule)
+            }
+            .elevation(.mid)
+            .padding(.top, Theme.Size.topBarHeight)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: trailing ? .trailing : .leading)
+            .ignoresSafeArea(.keyboard)
+            .ignoresSafeArea(edges: .bottom)
+            .transition(.move(edge: trailing ? .trailing : .leading).combined(with: .opacity))
     }
 }

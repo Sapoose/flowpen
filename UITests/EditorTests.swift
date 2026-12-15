@@ -164,6 +164,7 @@ final class EditorTests: XCTestCase {
     }
 
     func test3_Search() throws {
+        // Search is a non-modal trailing side bar.
         element("searchButton").tap()
         let field = element("searchField")
         XCTAssertTrue(field.waitForExistence(timeout: 3))
@@ -173,6 +174,27 @@ final class EditorTests: XCTestCase {
         shot("26-search")
         element("searchResult-0").tap()
         sleep(1)
+        XCTAssertTrue(element("searchPanel").exists || element("searchField").exists, "Search panel should stay open")
+
+        // Opening another side bar closes search (only one at a time).
+        element("thumbnailsButton").tap()
+        XCTAssertTrue(element("thumb-1").waitForExistence(timeout: 5))
+        XCTAssertFalse(element("searchField").exists, "Search should close when thumbnails open")
+        element("thumbnailsButton").tap()
+        sleep(1)
+
+        // Settings opens full screen and returns to the exact same page.
+        let pageBefore = pillValue()
+        element("moreMenu").tap()
+        let settingsItem = element("editorSettings")
+        if settingsItem.waitForExistence(timeout: 3) {
+            settingsItem.tap()
+            let done = element("settingsDone")
+            XCTAssertTrue(done.waitForExistence(timeout: 5), "Settings did not open")
+            done.tap()
+            XCTAssertTrue(element("pagePill").waitForExistence(timeout: 5))
+            XCTAssertEqual(pillValue(), pageBefore, "Editor should return to the same page after Settings")
+        }
         XCTAssertEqual(app.state, .runningForeground)
     }
 

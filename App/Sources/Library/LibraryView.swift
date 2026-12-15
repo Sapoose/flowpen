@@ -14,7 +14,10 @@ struct LibraryView: View {
     @ObservedObject private var store = LibraryStore.shared
 
     @State private var selection: LibraryFilter? = .all
-    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @AppStorage("librarySidebarOpen") private var sidebarOpen = true
+    @State private var searchOpen = false
+    @FocusState private var searchFocused: Bool
     @State private var query = ""
     @State private var isPortrait = true
 
@@ -84,7 +87,14 @@ struct LibraryView: View {
                 detail
             }
             .navigationSplitViewStyle(.balanced)
-            .onAppear { isPortrait = portrait }
+            .onAppear {
+                isPortrait = portrait
+                columnVisibility = sidebarOpen ? .all : .detailOnly
+            }
+            .onChange(of: columnVisibility) { _, new in
+                if new == .detailOnly { sidebarOpen = false }
+                else if new == .all || new == .doubleColumn { sidebarOpen = true }
+            }
             .onChange(of: portrait) { _, new in isPortrait = new }
         }
         .fileImporter(isPresented: $showImporter,
@@ -98,10 +108,10 @@ struct LibraryView: View {
         .onOpenURL { url in
             if url.isFileURL { importURLs([url]) }
         }
-        .sheet(isPresented: $showSettings) {
+        .fullScreenCover(isPresented: $showSettings) {
             SettingsView()
         }
-        .sheet(item: $styling) { nb in
+        .fullScreenCover(item: $styling) { nb in
             ColorIconSheet(notebook: nb) { updated in
                 store.update(updated)
             }
@@ -215,7 +225,18 @@ struct LibraryView: View {
         .overlay(alignment: .trailing) {
             Rectangle().fill(Theme.Colors.rule).frame(width: 1).ignoresSafeArea()
         }
-        .navigationTitle(Text("FlowPen"))
+        .toolbar(.hidden, for: .navigationBar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Text("FlowPen")
+                .font(Theme.Font.title)
+                .foregroundStyle(Theme.Colors.textPrimary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+                .padding(.bottom, 6)
+                .background(Theme.Colors.bg)
+        }
+        .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 260)
     }
 
     private func sidebarRow(_ value: LibraryFilter, title: Text, symbol: String, id: String) -> some View {
@@ -248,9 +269,12 @@ struct LibraryView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header
-                searchField.padding(.top, 20)
-                if isPortrait { tabRow.padding(.top, 14) }
-                sectionHeader.padding(.top, isPortrait ? 28 : 24)
+                if searchOpen {
+                    searchField.padding(.top, 16)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+                if columnVisibility == .detailOnly { tabRow.padding(.top, 14) }
+                sectionHeader.padding(.top, columnVisibility == .detailOnly ? 28 : 24)
                 content.padding(.top, 20)
             }
             .padding(.horizontal, Theme.Space.screenMargin)
@@ -348,6 +372,8 @@ struct LibraryView: View {
                     .minimumScaleFactor(0.6)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: Theme.Space.m)
+                navIcon(searchOpen ? "magnifyingglass.circle.fill" : "magnifyingglass",
+                        id: "searchButton", label: "Search") { toggleSearch() }
                 Menu {
                     Button { startNewNotebook() } label: { LLabel("New notebook", "square.and.pencil") }
                         .accessibilityIdentifier("newNotebookItem")
@@ -371,14 +397,18 @@ struct LibraryView: View {
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .foregroundStyle(Theme.Colors.textPrimary)
+            .focused($searchFocused)
             .accessibilityIdentifier("searchField")
-            if !query.isEmpty {
-                Button { query = "" } label: {
+            Button { toggleSearch() } label: {
+                if query.isEmpty {
+                    L("Cancel").font(Theme.Font.footnote).foregroundStyle(Theme.Colors.textSecondary)
+                } else {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.Colors.textTertiary)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("Clear", tableName: "Library"))
             }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("searchCancel")
+            .accessibilityLabel(Text("Clear", tableName: "Library"))
         }
         .padding(.horizontal, 14)
         .frame(height: 42)
@@ -622,6 +652,19 @@ struct LibraryView: View {
                 importError = failures.joined(separator: "\n")
             }
         }
+    }
+
+    private func toggleSearch() {
+        withAnimation(Theme.Motion.smooth) {
+            if searchOpen {
+                query = ""
+                searchOpen = false
+                searchFocused = false
+            } else {
+                searchOpen = true
+            }
+        }
+        if searchOpen { searchFocused = true }
     }
 
     private func startNewNotebook() {

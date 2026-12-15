@@ -38,6 +38,11 @@ struct SearchHit: Identifiable {
     let selection: PDFSelection
 }
 
+/// Non-modal side bars; at most one is open (opening one closes the others).
+enum EditorSidePanel: String {
+    case search, thumbnails, aiHistory
+}
+
 /// Holds a background task id so expiration and completion can both end it exactly once.
 @MainActor
 final class BackgroundTaskBox {
@@ -67,6 +72,15 @@ final class EditorController: NSObject, ObservableObject {
     @Published var searchResults: [SearchHit] = []
     @Published var isSearching = false
     @Published private(set) var documentGeneration = 0
+    /// The one open side bar. `.aiHistory` mirrors `ai.historyPresented` (rendered by AIOverlay).
+    @Published var activeSidePanel: EditorSidePanel? {
+        didSet {
+            guard activeSidePanel != oldValue else { return }
+            if oldValue == .search { clearSearchHighlights() }
+            let wantHistory = activeSidePanel == .aiHistory
+            if let ai, ai.historyPresented != wantHistory { ai.historyPresented = wantHistory }
+        }
+    }
 
     // MARK: Collaborators
 
@@ -224,6 +238,18 @@ final class EditorController: NSObject, ObservableObject {
         controller.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.scheduleMarkerRefresh() }
+            .store(in: &cancellables)
+        controller.$historyPresented
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] shown in
+                guard let self else { return }
+                if shown, self.activeSidePanel != .aiHistory {
+                    self.activeSidePanel = .aiHistory
+                } else if !shown, self.activeSidePanel == .aiHistory {
+                    self.activeSidePanel = nil
+                }
+            }
             .store(in: &cancellables)
         scheduleMarkerRefresh()
     }
@@ -480,6 +506,11 @@ final class EditorController: NSObject, ObservableObject {
         guard index >= 0, index < pages.count else { return }
         pdfView.go(to: pages[index])
         DispatchQueue.main.async { [weak self] in self?.pageDidChange() }
+    }
+
+    func toggleSidePanel(_ panel: EditorSidePanel) {
+        if panel == .thumbnails { saveAllInk() }
+        activeSidePanel = activeSidePanel == panel ? nil : panel
     }
 
     func rename(_ newTitle: String) {

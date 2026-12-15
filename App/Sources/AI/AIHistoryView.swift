@@ -1,15 +1,24 @@
 import SwiftUI
 
-/// This notebook's AI questions. Tap → scroll to the region and reopen the answer; swipe to delete.
+/// This notebook's AI questions, shown as a non-modal trailing side bar by AIOverlay while
+/// `controller.historyPresented` is true. Tap → scroll to the region and reopen the answer;
+/// swipe to delete.
 struct AIHistoryView: View {
     @ObservedObject var controller: AIController
-    @Environment(\.dismiss) private var dismiss
     @State private var scope: Scope = .all
+    /// Whether opening a thread should also close the side bar (set by the overlay when the
+    /// answer surface would overlap it).
+    var closeOnOpen: () -> Bool = { true }
 
     enum Scope: Hashable { case page, all }
 
     init(controller: AIController) {
         self.controller = controller
+    }
+
+    init(controller: AIController, closeOnOpen: @escaping () -> Bool) {
+        self.controller = controller
+        self.closeOnOpen = closeOnOpen
     }
 
     private var items: [AIThread] {
@@ -18,83 +27,79 @@ struct AIHistoryView: View {
         return all.filter { $0.pageID == page }
     }
 
+    private func close() {
+        withAnimation(Theme.Motion.smooth) { controller.historyPresented = false }
+    }
+
     var body: some View {
-        NavigationStack {
-            Group {
-                if items.isEmpty {
-                    empty
-                } else {
-                    List {
-                        ForEach(items) { t in
-                            Button {
-                                dismiss()
-                                // Let the sheet start dismissing before scrolling the editor.
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { controller.reveal(t) }
-                            } label: {
-                                AIHistoryRow(controller: controller, thread: t,
-                                             page: controller.provider?.pageNumber(of: t.pageID))
-                            }
-                            .buttonStyle(.plain)
-                            .listRowBackground(Theme.Colors.surface)
-                            .listRowSeparatorTint(Theme.Colors.rule)
-                            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                            .accessibilityIdentifier("aiHistoryRow")
+        VStack(spacing: 0) {
+            header
+            AIHairline()
+            if items.isEmpty {
+                empty
+            } else {
+                List {
+                    ForEach(items) { t in
+                        Button {
+                            if closeOnOpen() { close() }
+                            controller.reveal(t)
+                        } label: {
+                            AIHistoryRow(controller: controller, thread: t,
+                                         page: controller.provider?.pageNumber(of: t.pageID))
                         }
-                        .onDelete { offsets in
-                            let ids = offsets.map { items[$0].id }
-                            UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-                            withAnimation { ids.forEach(controller.deleteThread) }
-                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Theme.Colors.surface)
+                        .listRowSeparatorTint(Theme.Colors.rule)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 12))
+                        .accessibilityIdentifier("aiHistoryRow")
                     }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.Colors.bg)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
-                    Picker(AIL.t("Scope"), selection: $scope) {
-                        Text(AIL.t("This page")).tag(Scope.page)
-                        Text(AIL.t("All")).tag(Scope.all)
+                    .onDelete { offsets in
+                        let ids = offsets.map { items[$0].id }
+                        UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                        withAnimation { ids.forEach(controller.deleteThread) }
                     }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 320)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .accessibilityIdentifier("aiHistoryScope")
-                    AIHairline()
                 }
-                .frame(maxWidth: .infinity)
-                .background(Theme.Colors.bg)
-            }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Theme.Colors.bg, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Text(AIL.t("Questions"))
-                        .font(Theme.Font.title)
-                        .foregroundStyle(Theme.Colors.textPrimary)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Theme.Colors.textSecondary)
-                            .frame(width: 40, height: 40)
-                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Theme.Colors.surface))
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(Theme.Colors.rule, lineWidth: Theme.Line.rule))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(AIL.t("Close"))
-                    .accessibilityIdentifier("aiHistoryClose")
-                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
             }
         }
-        .presentationDetents([.large])
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Theme.Colors.surface)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("aiHistory")
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(AIL.t("Questions"))
+                    .font(Theme.Font.title)
+                    .foregroundStyle(Theme.Colors.textPrimary)
+                Spacer(minLength: 8)
+                // The only close control.
+                Button(action: close) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                        .frame(width: 40, height: 40)
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Theme.Colors.rule, lineWidth: Theme.Line.rule))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(AIL.t("Close"))
+                .accessibilityIdentifier("aiHistoryClose")
+            }
+            Picker(AIL.t("Scope"), selection: $scope) {
+                Text(AIL.t("This page")).tag(Scope.page)
+                Text(AIL.t("All")).tag(Scope.all)
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("aiHistoryScope")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 12)
     }
 
     private var empty: some View {

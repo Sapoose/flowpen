@@ -8,3 +8,4 @@ Secrets.xcconfig
 *.p12
 *.p8
 *.mobileprovision
+InkCore/.build/
