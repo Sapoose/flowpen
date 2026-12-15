@@ -438,8 +438,6 @@ struct AIAnswerContent: View {
         withAnimation(Theme.Motion.smooth) { drawing = false }
     }
 
-    /// Model-suggested follow-ups for the latest answer (persisted on the thread).
-    private var suggestions: [String] { controller.thread?.followups ?? [] }
 
     private func openDrawPad(context: String?) {
         fieldFocused = false
