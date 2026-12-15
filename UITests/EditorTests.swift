@@ -179,14 +179,17 @@ final class EditorTests: XCTestCase {
         sleep(1)
         shot("24-jump")
 
-        // Thumbnails: non-modal side panel; stays open after jumping.
+        // Thumbnails: non-modal side panel; it opens scrolled to the current page (10), and its
+        // list is lazy, so page 1's cell is not created there — wait for the panel / current page.
         element("thumbnailsButton").tap()
-        XCTAssertTrue(element("thumb-1").waitForExistence(timeout: 5))
+        XCTAssertTrue(element("thumbnailsClose").waitForExistence(timeout: 5), "Thumbnails panel did not open")
+        XCTAssertTrue(element("thumb-10").waitForExistence(timeout: 5), "Current page thumbnail missing")
         sleep(2)                            // let background thumbnails render
         shot("25-thumbnails")
-        element("thumb-3").tap()
-        XCTAssertTrue(waitForPill(prefix: "3 /"), "Expected page 3, got \(pillValue())")
-        XCTAssertTrue(element("thumb-1").exists || element("thumb-3").exists, "Panel should stay open")
+        let target = element("thumb-9").exists ? 9 : 11
+        element("thumb-\(target)").tap()
+        XCTAssertTrue(waitForPill(prefix: "\(target) /"), "Expected page \(target), got \(pillValue())")
+        XCTAssertTrue(element("thumbnailsClose").exists, "Panel should stay open")
         element("thumbnailsButton").tap()   // same button closes it
         sleep(1)
         XCTAssertFalse(element("thumbnailsClose").exists, "Panel should close")

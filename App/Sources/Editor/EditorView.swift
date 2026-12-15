@@ -11,7 +11,6 @@ struct EditorView: View {
     @ObservedObject private var settings = AppSettings.shared
     @Environment(\.dismiss) private var dismiss
 
-    @State private var showSettings = false
     @State private var toolbarDrag: CGSize = .zero
     @State private var isDraggingToolbar = false
     @State private var isRenaming = false
@@ -90,10 +89,6 @@ struct EditorView: View {
         .onChange(of: settings.toolbarDockRaw) { editor.applyTopInset() }
         .onChange(of: settings.useClassicInk) { editor.inkModeDidChange() }
         .onDisappear { editor.saveAll(); ai.teardown() }
-        // Full screen with its own single Done; the editor underneath is untouched (same page/zoom).
-        .fullScreenCover(isPresented: $showSettings) {
-            SettingsView()
-        }
         .alert(Text("Remove this space?", tableName: "Editor"),
                isPresented: Binding(get: { editor.pendingSpaceRemoval != nil },
                                     set: { if !$0 { editor.pendingSpaceRemoval = nil } })) {
@@ -222,9 +217,9 @@ struct EditorView: View {
                 Button {
                     endEditing()
                     editor.activeSidePanel = nil
-                    // Present after the menu has finished dismissing, otherwise UIKit drops the
-                    // full-screen presentation ("presentation in progress").
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showSettings = true }
+                    // Presented by UIKit from the top view controller once the menu has finished
+                    // dismissing (retries while a presentation/dismissal is in progress).
+                    editor.presentSettings()
                 } label: {
                     Label { Text("Settings", tableName: "Editor") } icon: { Image(systemName: "gearshape") }
                 }

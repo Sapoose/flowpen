@@ -288,3 +288,38 @@ extension EditorController: AIPageProvider {
         !(ai?.threads(on: pageID).isEmpty ?? true)
     }
 }
+
+// MARK: - Settings presentation
+
+extension EditorController {
+    /// Presents `SettingsView` full screen from the topmost view controller. Its own Done calls
+    /// `dismiss()`, which closes exactly this hosting controller; the editor underneath is
+    /// untouched (same page and zoom). UIKit presentation is used because a SwiftUI
+    /// `fullScreenCover` nested in the editor's own cover was dropped while the More menu was
+    /// still dismissing (UIKit "presentation already in progress").
+    func presentSettings() {
+        attemptPresentSettings(retries: 12)
+    }
+
+    private func attemptPresentSettings(retries: Int) {
+        guard let root = container.window?.rootViewController else { return }
+        var top = root
+        while let p = top.presentedViewController, !p.isBeingDismissed { top = p }
+        let busy = top.isBeingPresented || top.isBeingDismissed || top.presentedViewController != nil
+            || top.transitionCoordinator != nil
+        if busy {
+            guard retries > 0 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                self?.attemptPresentSettings(retries: retries - 1)
+            }
+            return
+        }
+        if top is SettingsHostingController { return }
+        let host = SettingsHostingController(rootView: SettingsView())
+        host.modalPresentationStyle = .fullScreen
+        top.present(host, animated: true)
+    }
+}
+
+/// Marker type so a second tap never stacks another Settings screen.
+final class SettingsHostingController: UIHostingController<SettingsView> {}
