@@ -373,8 +373,11 @@ struct ToolOptionsView: View {
     @ObservedObject var settings: AppSettings
     @State private var customColor: Color = .black
 
+    static let panelWidth: CGFloat = 320
+    private var contentWidth: CGFloat { Self.panelWidth - 36 }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             switch tool {
             case .pen: penOptions
             case .highlighter: highlighterOptions
@@ -383,15 +386,23 @@ struct ToolOptionsView: View {
             default: EmptyView()
             }
         }
-        .padding(12)
-        .frame(width: 300)
+        // One width for every tool panel; insets keep content well clear of the popover's
+        // rounded corners (≥ 18 pt sides, 18 pt top/bottom).
+        .padding(.horizontal, 18)
+        .padding(.vertical, 18)
+        .frame(width: Self.panelWidth, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
         .background(Theme.Colors.surfaceRaised)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("toolOptions-\(tool.rawValue)")
     }
 
     private func header(_ title: Text, trailing: String? = nil) -> some View {
         HStack {
             title.font(Theme.Font.eyebrow).textCase(.uppercase).tracking(0.8)
                 .foregroundStyle(Theme.Colors.textTertiary)
+                .lineLimit(1).minimumScaleFactor(0.8)
             Spacer()
             if let trailing {
                 Text(verbatim: trailing).font(Theme.Font.eyebrow).foregroundStyle(Theme.Colors.textTertiary)
@@ -409,7 +420,7 @@ struct ToolOptionsView: View {
                 .background(Theme.Colors.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.Colors.rule, lineWidth: 1))
                 .accessibilityIdentifier("penPreview")
-            HStack(spacing: 6) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 7), spacing: 0) {
                 ForEach(Theme.Ink.pens.indices, id: \.self) { i in
                     swatch(Color(uiColor: Theme.Ink.pens[i]), selected: tools.penColorIndex == i) {
                         tools.penColorIndex = i
@@ -427,13 +438,14 @@ struct ToolOptionsView: View {
                 .accessibilityIdentifier("penCustomColor")
             }
             Hairline()
-            HStack(spacing: 4) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 0) {
                 ForEach(EditorToolState.inkPenWidths.indices, id: \.self) { i in
                     let w = EditorToolState.inkPenWidths[i]
                     Button { tools.penWidthIndex = i } label: {
                         Circle().fill(Theme.Colors.textPrimary)
                             .frame(width: 3 + w * 1.6, height: 3 + w * 1.6)
-                            .frame(width: 46, height: 32)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 32)
                             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(tools.penWidthIndex == i ? Theme.Colors.accentSoft : Color.clear))
                             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -460,7 +472,8 @@ struct ToolOptionsView: View {
         HStack(spacing: 8) {
             Image(systemName: "bookmark").foregroundStyle(Theme.Colors.textSecondary)
             Text("Save to presets", tableName: "Editor").font(Theme.Font.callout).foregroundStyle(Theme.Colors.textPrimary)
-            Spacer()
+                .lineLimit(1).minimumScaleFactor(0.75)
+            Spacer(minLength: 8)
             ForEach(0..<3, id: \.self) { i in
                 Button { tools.savePreset(i) } label: {
                     Text(verbatim: "\(i + 1)")
@@ -479,7 +492,7 @@ struct ToolOptionsView: View {
     private var highlighterOptions: some View {
         VStack(alignment: .leading, spacing: 10) {
             header(Text("Highlighter", tableName: "Editor"))
-            HStack(spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 5), spacing: 0) {
                 ForEach(Theme.Ink.highlighters.indices, id: \.self) { i in
                     let selected = tools.highlighterColorIndex == i
                     Button { tools.highlighterColorIndex = i } label: {
@@ -496,7 +509,8 @@ struct ToolOptionsView: View {
                                     .strokeBorder(selected ? Theme.Colors.ruleStrong : Color.clear, lineWidth: 2)
                                     .padding(-4)
                             )
-                            .frame(width: 44, height: 32)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 40)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -505,13 +519,14 @@ struct ToolOptionsView: View {
                 }
             }
             Hairline()
-            HStack(spacing: 6) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 0) {
                 ForEach(EditorToolState.inkHighlighterWidths.indices, id: \.self) { i in
                     Button { tools.highlighterWidthIndex = i } label: {
                         RoundedRectangle(cornerRadius: 2)
                             .fill(Color(uiColor: tools.highlighterColor).opacity(0.6))
                             .frame(width: 30, height: EditorToolState.inkHighlighterWidths[i] * 0.45)
-                            .frame(width: 60, height: 30)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 30)
                             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(tools.highlighterWidthIndex == i ? Theme.Colors.accentSoft : Color.clear))
                             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -526,7 +541,10 @@ struct ToolOptionsView: View {
             Toggle(isOn: $tools.snapHighlighterToText) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Snap to text", tableName: "Editor").font(Theme.Font.callout)
-                    Text("Straightens onto the text line", tableName: "Editor").font(Theme.Font.footnote).foregroundStyle(Theme.Colors.textTertiary)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                    Text("Straightens onto the text line", tableName: "Editor").font(Theme.Font.footnote)
+                        .foregroundStyle(Theme.Colors.textTertiary)
+                        .lineLimit(1).minimumScaleFactor(0.75)
                 }
             }
             .tint(Theme.Colors.accent)
@@ -550,9 +568,11 @@ struct ToolOptionsView: View {
             .pickerStyle(.segmented)
             .accessibilityIdentifier("eraserMode")
             Text(eraserHint, tableName: "Editor").font(Theme.Font.footnote).foregroundStyle(Theme.Colors.textTertiary)
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
             Hairline()
             Toggle(isOn: $settings.autoReturnToPen) {
                 Text("Return to pen", tableName: "Editor").font(Theme.Font.callout)
+                    .lineLimit(1).minimumScaleFactor(0.8)
             }
             .tint(Theme.Colors.accent)
             .accessibilityIdentifier("autoReturnToggle")
@@ -581,6 +601,7 @@ struct ToolOptionsView: View {
             .accessibilityIdentifier("lassoFilter")
             Text("A straight drag selects a rectangle.", tableName: "Editor")
                 .font(Theme.Font.footnote).foregroundStyle(Theme.Colors.textTertiary)
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -593,15 +614,17 @@ struct ToolOptionsView: View {
                     Circle().strokeBorder(Theme.Colors.ruleStrong, lineWidth: 2).frame(width: 36, height: 36)
                 }
             }
-            .frame(width: 38, height: 38)
-            .contentShape(Circle())
+            .frame(maxWidth: .infinity)
+            .frame(height: 40)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
-/// Live sample stroke ("f(x) = 0"-like wave) drawn with the engine's own outline code.
+/// Live sample stroke drawn exactly like real ink: the same dynamics (fountain nib / speed),
+/// outline options and renderer (pencil grain / opacity), so the three pen types read differently.
 struct StrokePreview: View {
     let tool: InkTool
     let color: UIColor
@@ -610,17 +633,19 @@ struct StrokePreview: View {
     var body: some View {
         Canvas { ctx, size in
             let w = Double(size.width), h = Double(size.height)
+            var dyn = InkPenDynamics(tool: tool)
             var pts: [InkPoint] = []
-            for i in 0..<60 {
-                let t = Double(i) / 59
-                pts.append(InkPoint(x: 16 + t * (w - 32), y: h / 2 + sin(t * .pi * 3) * h * 0.22,
-                                    pressure: 0.3 + 0.5 * sin(t * .pi), time: t * 0.6))
+            // A loop-and-wave like handwriting: down-strokes, cross-strokes, speed changes.
+            for i in 0..<90 {
+                let t = Double(i) / 89
+                let x = 16 + t * (w - 32) + sin(t * .pi * 6) * 10
+                let y = h / 2 + sin(t * .pi * 3) * h * 0.25 + cos(t * .pi * 6) * h * 0.12
+                let pressure = 0.35 + 0.45 * sin(t * .pi)
+                pts.append(dyn.apply(InkPoint(x: x, y: y, pressure: pressure, time: t * (0.5 + 0.4 * t))))
             }
-            var o = InkStrokeOptions.forTool(tool, width: width)
-            o.last = true
-            let path = InkRenderer.outlinePath(PerfectFreehand.stroke(pts, options: o))
-            let c = InkRenderer.uiColor(InkColor(color), tool: tool, darkPage: false)
-            ctx.fill(Path(path), with: .color(Color(uiColor: c)))
+            let stroke = InkStroke(tool: tool, color: InkColor(color),
+                                   width: tool == .pencil ? width * 0.8 : width, points: pts)
+            ctx.withCGContext { cg in InkRenderer.draw(InkDrawing(strokes: [stroke]), in: cg) }
         }
         .animation(Theme.Motion.snappy, value: width)
     }

@@ -124,4 +124,23 @@ final class ModelTests: XCTestCase {
         for s in back.strokes { XCTAssertGreaterThan(s.outline().count, 4) }
         XCTAssertLessThan(InkStrokeOptions.forTool(.ballpoint, width: 2).thinning, InkStrokeOptions.forTool(.pen, width: 2).thinning)
     }
+
+    func testFountainNibMakesDownStrokesThickerThanCrossStrokes() {
+        func meanPressure(dx: Double, dy: Double) -> Double {
+            var dyn = InkPenDynamics(tool: .pen)
+            var sum = 0.0
+            for i in 0..<40 {
+                let p = dyn.apply(InkPoint(x: Double(i) * dx, y: Double(i) * dy, pressure: 0.5, time: Double(i) / 120))
+                if i > 20 { sum += p.pressure }
+            }
+            return sum / 19
+        }
+        // Along the 45° nib (rising to the right) vs. across it.
+        let along = meanPressure(dx: 1, dy: -1)
+        let across = meanPressure(dx: 1, dy: 1)
+        XCTAssertGreaterThan(across, along * 1.8)
+        var ballpoint = InkPenDynamics(tool: .ballpoint)
+        let p = InkPoint(x: 1, y: 2, pressure: 0.4, time: 0)
+        XCTAssertEqual(ballpoint.apply(p), p)
+    }
 }

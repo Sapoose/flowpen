@@ -61,8 +61,63 @@ final class InkPathCache: @unchecked Sendable {
         return p
     }
 
+    private var means: [UUID: Double] = [:]
+
+    /// Mean pressure of a stroke (pencil opacity), cached by stroke id.
+    func meanPressure(for stroke: InkStroke) -> Double {
+        lock.lock()
+        if let m = means[stroke.id] { lock.unlock(); return m }
+        lock.unlock()
+        let m = Self.mean(stroke)
+        lock.lock()
+        if means.count >= limit { means.removeAll(keepingCapacity: true) }
+        means[stroke.id] = m
+        lock.unlock()
+        return m
+    }
+
+    static func mean(_ s: InkStroke) -> Double {
+        guard !s.points.isEmpty else { return 0.5 }
+        return s.points.reduce(0) { $0 + $1.pressure } / Double(s.points.count)
+    }
+
     func removeAll() {
-        lock.lock(); paths.removeAll(); lock.unlock()
+        lock.lock(); paths.removeAll(); means.removeAll(); lock.unlock()
+    }
+}
+
+/// Cached pencil grain: a small tinted noise tile per colour, used as a CGPattern fill colour.
+enum PencilGrain {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var cache: [UInt32: CGColor] = [:]
+
+    static func pattern(r: Double, g: Double, b: Double) -> CGColor? {
+        let key = (UInt32(r * 255) << 16) | (UInt32(g * 255) << 8) | UInt32(b * 255)
+        lock.lock()
+        if let c = cache[key] { lock.unlock(); return c }
+        lock.unlock()
+        let size = 32
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        format.opaque = false
+        let image = UIGraphicsImageRenderer(size: CGSize(width: size, height: size), format: format).image { ctx in
+            var seed: UInt32 = 0x9E3779B9
+            for y in stride(from: 0, to: size * 2, by: 1) {
+                for x in stride(from: 0, to: size * 2, by: 1) {
+                    seed = seed &* 1664525 &+ 1013904223
+                    let n = Double(seed >> 24) / 255                     // 0…1, deterministic
+                    let alpha = 0.55 + 0.45 * n
+                    ctx.cgContext.setFillColor(red: r, green: g, blue: b, alpha: alpha)
+                    ctx.cgContext.fill(CGRect(x: Double(x) / 2, y: Double(y) / 2, width: 0.5, height: 0.5))
+                }
+            }
+        }
+        let color = UIColor(patternImage: image).cgColor
+        lock.lock()
+        if cache.count > 64 { cache.removeAll() }
+        cache[key] = color
+        lock.unlock()
+        return color
     }
 }
 
@@ -103,9 +158,16 @@ enum InkRenderer {
     /// Colour a stroke is shown in. Pencil is slightly translucent. `darkPage` (Dark PDF page tone,
     /// display only): very dark ink becomes off-white #ECE7DD, very light pen ink is darkened, so
     /// ink stays readable on the inverted page. Stored colours never change.
-    static func displayColor(_ c: InkColor, tool: InkTool, darkPage: Bool) -> (r: Double, g: Double, b: Double, a: Double) {
+    static func displayColor(_ c: InkColor, tool: InkTool, darkPage: Bool,
+                             meanPressure: Double = 0.5) -> (r: Double, g: Double, b: Double, a: Double) {
         var r = c.red, g = c.green, b = c.blue
-        var a = c.alpha * (tool == .pencil ? 0.85 : 1)
+        var a = c.alpha
+        if tool == .pencil {
+            // Graphite: a slightly greyer tone of the colour; pressure drives the darkness.
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            r = r + (lum - r) * 0.3; g = g + (lum - g) * 0.3; b = b + (lum - b) * 0.3
+            a *= 0.45 + 0.45 * Swift.min(1, Swift.max(0, meanPressure) * 1.4)
+        }
         if darkPage {
             let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
             if lum < 0.25 {
@@ -119,7 +181,9 @@ enum InkRenderer {
     }
 
     static func uiColor(for stroke: InkStroke, darkPage: Bool) -> UIColor {
-        uiColor(stroke.color, tool: stroke.tool, darkPage: darkPage)
+        let d = displayColor(stroke.color, tool: stroke.tool, darkPage: darkPage,
+                             meanPressure: stroke.tool == .pencil ? InkPathCache.mean(stroke) : 0.5)
+        return UIColor(red: d.r, green: d.g, blue: d.b, alpha: d.a)
     }
 
     static func uiColor(_ c: InkColor, tool: InkTool, darkPage: Bool) -> UIColor {
@@ -138,11 +202,21 @@ enum InkRenderer {
             if let clip, !stroke.bounds.cgRect.intersects(clip) { continue }
             let blend: CGBlendMode = stroke.tool == .highlighter ? .multiply : .normal
             if blend != currentBlend { ctx.setBlendMode(blend); currentBlend = blend }
-            let c = displayColor(stroke.color, tool: stroke.tool, darkPage: darkPage)
+            let mean = stroke.tool == .pencil ? (cache?.meanPressure(for: stroke) ?? InkPathCache.mean(stroke)) : 0.5
+            let c = displayColor(stroke.color, tool: stroke.tool, darkPage: darkPage, meanPressure: mean)
             let alpha = c.a * (faded.contains(stroke.id) ? 0.3 : 1)
-            ctx.setFillColor(red: c.r, green: c.g, blue: c.b, alpha: alpha)
             ctx.addPath(path(for: stroke, cache: cache))
-            ctx.fillPath(using: .winding)
+            if stroke.tool == .pencil, let grain = PencilGrain.pattern(r: c.r, g: c.g, b: c.b) {
+                // Paper grain: a cached tinted noise tile used as the fill pattern.
+                ctx.saveGState()
+                ctx.setAlpha(CGFloat(alpha))
+                ctx.setFillColor(grain)
+                ctx.fillPath(using: .winding)
+                ctx.restoreGState()
+            } else {
+                ctx.setFillColor(red: c.r, green: c.g, blue: c.b, alpha: alpha)
+                ctx.fillPath(using: .winding)
+            }
         }
     }
 
@@ -443,6 +517,7 @@ final class InkPageView: UIView {
 
     // Live stroke state
     private var filter = InkSmoothingFilter(parameters: .pen)
+    private var dynamics = InkPenDynamics(tool: .pen)
     private let builder = InkLiveStrokeBuilder(options: .pen())
     private var t0: TimeInterval = 0
     private var liveColor = InkColor.black
@@ -761,15 +836,16 @@ final class InkPageView: UIView {
         case .began:
             liveTool = tool; liveColor = color; liveWidth = width
             filter = InkSmoothingFilter(parameters: tool == .highlighter ? .highlighter : .pen)
+            dynamics = InkPenDynamics(tool: tool)
             builder.reset(options: InkStrokeOptions.forTool(tool, width: width))
             prepareLiveLayers(color: color, tool: tool)
-            builder.add(filter.filter(pagePoint(touch)))
+            builder.add(dynamics.apply(filter.filter(pagePoint(touch))))
             updateLive(touch: touch, event: event)
         case .moved:
-            for t in samples(touch, event) { builder.add(filter.filter(pagePoint(t))) }
+            for t in samples(touch, event) { builder.add(dynamics.apply(filter.filter(pagePoint(t)))) }
             updateLive(touch: touch, event: event)
         case .ended:
-            if let event { for t in samples(touch, event) { builder.add(filter.filter(pagePoint(t))) } }
+            if let event { for t in samples(touch, event) { builder.add(dynamics.apply(filter.filter(pagePoint(t)))) } }
             commitLiveStroke()
         case .cancelled:
             commitLiveStroke()                       // keep what was drawn so far
@@ -803,7 +879,7 @@ final class InkPageView: UIView {
     }
 
     private func commitLiveStroke() {
-        builder.add(contentsOf: filter.finish())
+        builder.add(contentsOf: filter.finish().map { dynamics.apply($0) })
         let inputs = builder.inputs
         guard !inputs.isEmpty else { clearLive(); return }
         // Committed from exactly the live points (storage simplification happens at save time),

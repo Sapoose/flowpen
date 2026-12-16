@@ -336,7 +336,7 @@
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Yalnızca kalemin geçtiği yeri siler"
+            "value": "Yalnız geçtiği yeri siler"
           }
         }
       }
@@ -426,7 +426,7 @@
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "El yazısı"
+            "value": "Yazı"
           }
         }
       }
@@ -456,7 +456,7 @@
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Vurgular"
+            "value": "Vurgu"
           }
         }
       }
@@ -746,7 +746,7 @@
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Yalnızca vurguyu siler; kalem mürekkebi kalır"
+            "value": "Yalnız vurguyu siler, mürekkep kalır"
           }
         }
       }
@@ -906,7 +906,7 @@
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Metin satırına düz oturur"
+            "value": "Satıra düz oturur"
           }
         }
       }

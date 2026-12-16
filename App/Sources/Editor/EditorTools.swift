@@ -210,7 +210,9 @@ final class EditorToolState: ObservableObject {
     var inkMode: InkPageView.Mode {
         switch tool {
         case .pen:
-            return .ink(tool: penType.inkTool, color: InkColor(penColor), width: penInkWidth)
+            // Pencil is drawn a little thinner (graphite).
+            return .ink(tool: penType.inkTool, color: InkColor(penColor),
+                        width: penType == .pencil ? penInkWidth * 0.8 : penInkWidth)
         case .highlighter:
             return .ink(tool: .highlighter,
                         color: InkColor(highlighterColor.withAlphaComponent(Theme.Ink.highlighterAlpha)),

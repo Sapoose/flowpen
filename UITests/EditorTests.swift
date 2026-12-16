@@ -129,6 +129,20 @@ final class EditorTests: XCTestCase {
         element("penColor-2").tap()
         element("penWidth-2").tap()
         dismissPopover()
+        // Each tool panel, for visual review (fit, centring, insets, Turkish lengths).
+        element("tool-highlighter").tap()
+        element("tool-highlighter").tap()
+        if element("toolOptions-highlighter").waitForExistence(timeout: 3) { shot("22b-highlighter-options") }
+        dismissPopover()
+        element("tool-eraser").tap()
+        element("tool-eraser").tap()
+        if element("toolOptions-eraser").waitForExistence(timeout: 3) { shot("22c-eraser-options") }
+        dismissPopover()
+        element("tool-lasso").tap()
+        element("tool-lasso").tap()
+        if element("toolOptions-lasso").waitForExistence(timeout: 3) { shot("22d-lasso-options") }
+        dismissPopover()
+        element("tool-pen").tap()
         stroke(from: (0.30, 0.62), to: (0.65, 0.64))
 
         // Highlighter.

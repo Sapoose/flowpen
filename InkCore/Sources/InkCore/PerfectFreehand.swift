@@ -96,18 +96,29 @@ public struct InkStrokeOptions {
                          end: InkTaperOptions(cap: true, taper: .none))
     }
 
-    /// Ballpoint: little pressure response, round caps.
+    /// Fountain pen: strong pressure thinning, short start/end tapers (distance tapers keep the
+    /// live builder incremental). Pair with `InkPenDynamics` for speed + nib-angle variation.
+    public static func fountain(width: Double = 2.5) -> InkStrokeOptions {
+        var o = pen(width: width)
+        o.thinning = 0.75
+        o.start = InkTaperOptions(cap: true, taper: .distance(width * 2.5))
+        o.end = InkTaperOptions(cap: true, taper: .distance(width * 3.5))
+        return o
+    }
+
+    /// Ballpoint: nearly constant width, no taper, a bit more smoothing.
     public static func ballpoint(width: Double = 2.2) -> InkStrokeOptions {
         var o = pen(width: width)
-        o.thinning = 0.15
+        o.thinning = 0.1
+        o.smoothing = 0.6
         o.streamline = 0.5
         return o
     }
 
-    /// Pencil: mild pressure response; the app renders it slightly translucent.
+    /// Pencil: low width variation (pressure mostly drives opacity at render time).
     public static func pencil(width: Double = 2) -> InkStrokeOptions {
         var o = pen(width: width)
-        o.thinning = 0.3
+        o.thinning = 0.12
         o.smoothing = 0.6
         return o
     }
@@ -115,7 +126,7 @@ public struct InkStrokeOptions {
     /// Options for a stroke tool.
     public static func forTool(_ tool: InkTool, width: Double) -> InkStrokeOptions {
         switch tool {
-        case .pen: return pen(width: width)
+        case .pen: return fountain(width: width)
         case .highlighter: return highlighter(width: width)
         case .ballpoint: return ballpoint(width: width)
         case .pencil: return pencil(width: width)

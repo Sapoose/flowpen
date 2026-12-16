@@ -14,6 +14,8 @@ struct EditorView: View {
 
     /// Measured long side of the tool toolbar (same in horizontal and vertical layouts).
     @State private var toolbarLength: CGFloat = 440
+    /// Measured short side of the toolbar (its height when horizontal).
+    @State private var toolbarThickness: CGFloat = 48
     @State private var toolbarDragLocation: CGPoint?
     @State private var toolbarPreviewDock: AppSettings.ToolbarDock?
     @State private var isDraggingToolbar = false
@@ -26,6 +28,13 @@ struct EditorView: View {
 
     private var isBar: Bool { settings.editorChromeStyle == .bar }
 
+    /// Height of the top row below the safe area. The solid bar is sized from its tallest control
+    /// (the embedded toolbar incl. preset inkwells) plus 8 pt above and below, so no control ever
+    /// hangs below the bar's background and rule.
+    private var rowH: CGFloat {
+        isBar ? max(EditorChrome.solidBarHeight, ceil(toolbarThickness) + 16) : EditorChrome.rowHeight(false)
+    }
+
     var body: some View {
         GeometryReader { geo in
             ZStack {
@@ -34,7 +43,7 @@ struct EditorView: View {
                 if isBar { solidBar(size: geo.size) } else { floatingRow(size: geo.size) }
 
                 if isDraggingToolbar {
-                    DockTargets(size: geo.size, topY: EditorChrome.rowTop(isBar) + EditorChrome.rowHeight(isBar) / 2)
+                    DockTargets(size: geo.size, topY: EditorChrome.rowTop(isBar) + rowH / 2)
                 }
 
                 toolbar(size: geo.size)
@@ -63,7 +72,7 @@ struct EditorView: View {
 
                 // Pocket (stickers drawer + floating stickers): above the canvas, below the AI layer.
                 PocketLayer(isDrawerOpen: $editor.pocketOpen,
-                            topInset: isBar ? EditorChrome.rowHeight(true) : EditorChrome.panelTop(false))
+                            topInset: isBar ? rowH : EditorChrome.panelTop(false))
 
                 AIOverlay(controller: ai)
 
@@ -98,6 +107,7 @@ struct EditorView: View {
         .onChange(of: prefs.pageToneRaw) { editor.applyPageTone() }
         .onPreferenceChange(BubbleWidthKey.self) { widths in
             if let w = widths["toolbar"], abs(w - toolbarLength) > 0.5, !isDraggingToolbar { toolbarLength = w }
+            if let t = widths["toolbarThickness"], abs(t - toolbarThickness) > 0.5, !isDraggingToolbar { toolbarThickness = t }
         }
         .onAppear { updateTopInset() }
         .alert(Text("Rename notebook", tableName: "Editor"), isPresented: $isRenaming) {
@@ -148,7 +158,7 @@ struct EditorView: View {
         let landscape = size.width > size.height
         let strip = landscape && prefs.showsThumbnailStrip && editor.activeSidePanel != .thumbnails
         return VStack(spacing: 0) {
-            if isBar { Color.clear.frame(height: EditorChrome.rowHeight(true)) }
+            if isBar { Color.clear.frame(height: rowH) }
             HStack(spacing: 0) {
                 if strip {
                     ThumbnailStrip(editor: editor)
@@ -321,14 +331,18 @@ struct EditorView: View {
                 actionButtons(compact: layout.compact)
             }
             .padding(.horizontal, EditorChrome.margin)
-            .frame(height: EditorChrome.rowHeight(true))
+            .frame(height: rowH)
             Spacer(minLength: 0)
         }
         .background(alignment: .top) {
-            Theme.Colors.bg
-                .frame(height: EditorChrome.rowHeight(true))
+            // The row-height block keeps its bottom (and rule) under the lowest control; only its
+            // own background colour extends up under the status bar. (Before, a fixed-height
+            // colour that itself ignored the safe area was moved up, so it ended ~safe-area
+            // too high and the PDF showed behind the tools.)
+            Color.clear
+                .frame(height: rowH)
+                .background(Theme.Colors.bg.ignoresSafeArea(edges: .top))
                 .ruleBelow()
-                .ignoresSafeArea(edges: .top)
         }
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
@@ -498,8 +512,8 @@ struct EditorView: View {
     /// One toolbar view in every state (docked, embedded in the bar, dragging, morphing) so the
     /// drag gesture is never interrupted; only its position and layout change.
     private func toolbarCenter(_ size: CGSize) -> CGPoint {
-        let half = EditorChrome.rowHeight(isBar) / 2
-        let rowBottom = EditorChrome.rowTop(isBar) + EditorChrome.rowHeight(isBar)
+        let half = rowH / 2
+        let rowBottom = EditorChrome.rowTop(isBar) + rowH
         if let loc = toolbarDragLocation {
             // Grabber (leading end) stays under the finger.
             let horizontal = (toolbarPreviewDock ?? settings.toolbarDock) == .top
@@ -524,7 +538,8 @@ struct EditorView: View {
                       isDragging: $isDraggingToolbar, embedded: isBar)
             .fixedSize()
             .background(GeometryReader { g in
-                Color.clear.preference(key: BubbleWidthKey.self, value: ["toolbar": max(g.size.width, g.size.height)])
+                Color.clear.preference(key: BubbleWidthKey.self, value: ["toolbar": max(g.size.width, g.size.height),
+                                                                          "toolbarThickness": min(g.size.width, g.size.height)])
             })
             .position(toolbarCenter(size))
             .animation(isDraggingToolbar ? nil : Theme.Motion.smooth, value: settings.toolbarDock)
