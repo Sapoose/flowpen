@@ -281,7 +281,10 @@ struct AIAnswerContent: View {
                     .frame(height: presentation == .card ? 360 : nil)
                     .frame(maxHeight: presentation == .card ? nil : .infinity)
                     .overlay(alignment: .top) { AIHairline() }
-                    .transition(.move(edge: .bottom))
+                    // Slides in; leaves immediately. An animated removal of the UIKit-backed canvas
+                    // inside this clipped container could linger (CI: still present seconds after
+                    // Cancel), leaving a dead canvas over the answer.
+                    .transition(.asymmetric(insertion: .move(edge: .bottom), removal: .identity))
                 }
             }
             .clipped()
@@ -435,7 +438,12 @@ struct AIAnswerContent: View {
     // MARK: Footer
 
     private func closeDrawPad() {
-        withAnimation(Theme.Motion.smooth) { drawing = false }
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) {
+            drawing = false
+            drawContext = nil
+        }
     }
 
 

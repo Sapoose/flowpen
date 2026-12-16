@@ -34,7 +34,7 @@ struct PocketLayer: View {
 
                 ForEach(visibleStickers) { item in
                     PocketSticker(item: item, bounds: geo.size,
-                                  fallbackFrame: defaultFrame(for: item, in: geo.size),
+                                  fallbackFrame: cascadeFrame(for: item, in: geo.size),
                                   store: store)
                         .transition(stickerTransition)
                         .zIndex(Double(store.openIDs.firstIndex(of: item.id) ?? 0))
@@ -76,14 +76,51 @@ struct PocketLayer: View {
             .filter { isDrawerOpen || $0.pinned }
     }
 
-    /// First placement: left of the drawer, cascading so several new stickers don't stack exactly.
+    /// First placement: left of the drawer, in the first free spot so a new sticker never lands on
+    /// top of one that is already out (it would hide that sticker's pin / close buttons). Falls back
+    /// to a small cascade when the screen is full.
     private func defaultFrame(for item: PocketItem, in size: CGSize) -> CGRect {
+        let w = min(340, max(PocketSticker.minWidth, size.width * 0.36))
+        let aspect = CGFloat(max(item.aspect, 0.05))
+        let maxImageH = max(80, size.height - topInset - 24 - PocketSticker.headerHeight)
+        let width = min(w, maxImageH * aspect)
+        let imageH = width / aspect
+        let cardH = imageH + PocketSticker.headerHeight
+        let m = PocketSticker.margin
+        let reserved = isDrawerOpen ? Self.drawerWidth + 12 + 20 : 20
+        let maxX = max(m, size.width - reserved - width)
+        let minY = topInset + 12
+
+        let others: [CGRect] = visibleStickers.compactMap { other in
+            guard other.id != item.id, let f = other.lastFrame?.cgRect else { return nil }
+            return CGRect(x: f.minX, y: f.minY, width: f.width, height: f.height + PocketSticker.headerHeight)
+                .insetBy(dx: -8, dy: -8)
+        }
+        let step: CGFloat = 24
+        var y = minY
+        while y + cardH <= size.height - m {
+            var x = maxX
+            while x >= m {
+                let r = CGRect(x: x, y: y, width: width, height: cardH)
+                if !others.contains(where: { $0.intersects(r) }) {
+                    return CGRect(x: x, y: y, width: width, height: imageH)
+                }
+                x -= step
+            }
+            y += step
+        }
+        return cascadeFrame(for: item, in: size)
+    }
+
+    /// Cheap placement used while rendering (items opened before their frame was saved) and as the
+    /// fallback when no free spot exists.
+    private func cascadeFrame(for item: PocketItem, in size: CGSize) -> CGRect {
+        let aspect = CGFloat(max(item.aspect, 0.05))
         let w = min(340, max(PocketSticker.minWidth, size.width * 0.36))
         let k = CGFloat(store.openIDs.firstIndex(of: item.id) ?? 0).truncatingRemainder(dividingBy: 5)
         let reserved = isDrawerOpen ? Self.drawerWidth + 12 + 20 : 20
         let x = max(PocketSticker.margin, size.width - reserved - w - 24 * k)
-        let y = topInset + 12 + 28 * k
-        return CGRect(x: x, y: y, width: w, height: w / CGFloat(max(item.aspect, 0.05)))
+        return CGRect(x: x, y: topInset + 12 + 28 * k, width: w, height: w / aspect)
     }
 
     /// Tap in the drawer: float it (remembering its last frame), or put it away if it is already out.

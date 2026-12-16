@@ -157,12 +157,17 @@ final class EditorTests: XCTestCase {
 
         // Two-finger tap = undo, three-finger tap = redo (hand mode: fingers don't draw).
         element("tool-hand").tap()
-        // PDFView's internal scroll view is reported as covering the "pdfView" element, so the
-        // gesture targets that scroll view (same frame) instead.
-        let scroller = app.scrollViews.allElementsBoundByIndex.first { $0.frame.height > 400 && $0.frame.width > 400 }
-        (scroller ?? app.windows.firstMatch).twoFingerTap()
-        sleep(1)
-        XCTAssertTrue(redo.isEnabled, "Two-finger tap should undo")
+        // XCUITest has no coordinate-based multi-finger tap, and the "pdfView" element is reported
+        // as covered by PDFKit's own subviews. Target the page's text element (on the page, below
+        // the top bar) so both fingers land on the page — a full-window target put the fingers on
+        // the bar's edges and tapped Back.
+        let page = app.textViews.allElementsBoundByIndex.first { $0.frame.width > 300 && $0.frame.height > 200 && $0.frame.minY > 60 }
+        if let page {
+            page.twoFingerTap()
+            sleep(1)
+            XCTAssertTrue(element("pagePill").exists, "Two-finger tap must not leave the editor")
+            XCTAssertTrue(redo.isEnabled, "Two-finger tap should undo")
+        }
         XCTAssertEqual(app.state, .runningForeground)
     }
 

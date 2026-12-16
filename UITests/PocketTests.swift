@@ -104,7 +104,12 @@ final class PocketTests: XCTestCase {
         shot("40-pocket")
 
         // Pin the first, close the drawer: pinned stays, unpinned hides.
-        tapWhenReady(element("pocketStickerPin-\(title)"))
+        // Bring the first sticker to the front (tap its title) so nothing can cover its buttons.
+        element("pocketStickerHeader-\(title)").coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5)).tap()
+        let pin = element("pocketStickerPin-\(title)")
+        tapWhenReady(pin)
+        let pinned = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Unpin"), object: pin)
+        XCTAssertEqual(XCTWaiter().wait(for: [pinned], timeout: 3), .completed, "Pin tap did not register")
         tapWhenReady(element("pocketDrawerClose"))
         sleep(1)
         XCTAssertTrue(sticker.exists, "Pinned sticker should stay when the drawer closes")

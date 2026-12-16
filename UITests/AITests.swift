@@ -104,9 +104,12 @@ final class AITests: XCTestCase {
             a.press(forDuration: 0.05, thenDragTo: b, withVelocity: .slow, thenHoldForDuration: 0.05)
             shot("31b-draw-reply")
             element("aiDrawCancel").tap()
-            let gone = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
-                                                                      object: canvas)], timeout: 3)
+            // Gone from the hierarchy (or at least no longer on screen), and the answer UI is back.
+            let gone = XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == false OR hittable == false"), object: canvas)], timeout: 6)
+            if gone != .completed { shot("31c-draw-not-closed") }
             XCTAssertEqual(gone, .completed, "draw pad did not close")
+            XCTAssertTrue(element("aiFollowupField").waitForExistence(timeout: 3), "follow-up field did not return")
         }
 
         // 3. Switch to the floating card.

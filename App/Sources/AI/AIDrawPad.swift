@@ -177,6 +177,11 @@ private struct AIPaperCanvas: UIViewRepresentable {
         return canvas
     }
 
+    static func dismantleUIView(_ canvas: PKCanvasView, coordinator: Coordinator) {
+        canvas.delegate = nil
+        canvas.resignFirstResponder()
+    }
+
     func updateUIView(_ canvas: PKCanvasView, context: Context) {
         context.coordinator.parent = self
         if context.coordinator.lastUndo != undoTick {
