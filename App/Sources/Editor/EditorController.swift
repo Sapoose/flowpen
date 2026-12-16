@@ -241,7 +241,7 @@ final class EditorController: NSObject, ObservableObject {
         super.init()
         // Pages of the original PDF are created as TonedPDFPage (copies keep the class).
         sourceDocument?.delegate = TonedPageFactory.shared
-        PageToneState.shared.tone = EditorPrefs.shared.pageTone
+        PageToneState.shared.tone = effectivePageTone
         sharedUndo.levelsOfUndo = 50
         if TestMode.isUITest && ProcessInfo.processInfo.arguments.contains("-seedHeavyInk") {
             seedHeavyInkForStressTest()
@@ -659,7 +659,7 @@ final class EditorController: NSObject, ObservableObject {
                 return self.moveStrokes(strokes, from: v, finger: finger)
             }
             v.lineSnap = { [weak self] rect in self?.textLine(near: rect, on: id) }
-            v.darkPage = EditorPrefs.shared.pageTone == .dark
+            v.darkPage = effectivePageTone == .dark
             if TestMode.isUITest { v.onDrawingChanged = { [weak self] in self?.refreshDebugInk() } }
         }
         configure(o, tool: tools.pkTool)
@@ -850,6 +850,15 @@ final class EditorController: NSObject, ObservableObject {
         default:
             toggleEraser()
         }
+    }
+
+    @available(iOS 17.5, *)
+    func handlePencilSqueeze(at location: CGPoint?) {
+        guard UIPencilInteraction.preferredSqueezeAction != .ignore else { return }
+        toggleEraser()
+        // Pencil Pro haptic (felt in the Pencil).
+        let feedback = UICanvasFeedbackGenerator(view: container)
+        feedback.alignmentOccurred(at: location ?? CGPoint(x: container.bounds.midX, y: container.bounds.midY))
     }
 
     func strokeDidEnd() {
@@ -1113,6 +1122,15 @@ extension EditorController: UIPencilInteractionDelegate {
     @available(iOS 17.5, *)
     nonisolated func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
         MainActor.assumeIsolated { self.handlePencilTap() }
+    }
+
+    /// Apple Pencil Pro squeeze: toggles the eraser like double-tap (incl. auto-return), unless
+    /// the user set the system squeeze action to "Ignore".
+    @available(iOS 17.5, *)
+    nonisolated func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+        guard squeeze.phase == .ended else { return }
+        let location = squeeze.hoverPose?.location
+        MainActor.assumeIsolated { self.handlePencilSqueeze(at: location) }
     }
 }
 

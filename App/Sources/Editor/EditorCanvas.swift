@@ -463,7 +463,7 @@ final class BlankPaperPage: PDFPage {
         context.scaleBy(x: 1, y: -1)
         style.draw(in: context, size: r.size)
         context.restoreGState()
-        PageToneState.apply(in: context, rect: r)
+        PageToneState.apply(in: context, rect: r, allowDark: true)
     }
 }
 

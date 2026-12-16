@@ -411,8 +411,15 @@ final class EditorTests: XCTestCase {
     }
 
     func test9_ViewOptions() throws {
-        // Dark PDF / dim paper are GPU-composited page tones (screenshots for visual review).
-        for (label, shotName) in [("Dark PDF", "35-dark-pdf"), ("Dim paper", "36-dim-paper"), ("Original", "")] {
+        // Page tones are drawn by the pages themselves. "Dark pages" is only offered for notebooks
+        // made of blank pages; the sample is a PDF, so it must not be offered here.
+        element("moreMenu").tap()
+        if element("pageTonePicker").waitForExistence(timeout: 3) {
+            element("pageTonePicker").tap()
+            XCTAssertFalse(app.buttons["Dark pages"].waitForExistence(timeout: 1), "Dark must not be offered for PDF pages")
+        }
+        dismissPopover()
+        for (label, shotName) in [("Dim paper", "36-dim-paper"), ("Original", "")] {
             element("moreMenu").tap()
             let picker = element("pageTonePicker")
             guard picker.waitForExistence(timeout: 3) else { break }

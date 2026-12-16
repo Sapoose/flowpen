@@ -633,18 +633,17 @@ struct StrokePreview: View {
     var body: some View {
         Canvas { ctx, size in
             let w = Double(size.width), h = Double(size.height)
-            var dyn = InkPenDynamics(tool: tool)
-            var pts: [InkPoint] = []
+            let pipe = InkStrokePipeline(tool: tool, color: InkColor(color),
+                                         width: tool == .pencil ? width * 0.8 : width, scale: 1)
             // A loop-and-wave like handwriting: down-strokes, cross-strokes, speed changes.
             for i in 0..<90 {
                 let t = Double(i) / 89
                 let x = 16 + t * (w - 32) + sin(t * .pi * 6) * 10
                 let y = h / 2 + sin(t * .pi * 3) * h * 0.25 + cos(t * .pi * 6) * h * 0.12
                 let pressure = 0.35 + 0.45 * sin(t * .pi)
-                pts.append(dyn.apply(InkPoint(x: x, y: y, pressure: pressure, time: t * (0.5 + 0.4 * t))))
+                pipe.add(InkPoint(x: x, y: y, pressure: pressure, time: t * (0.5 + 0.4 * t)))
             }
-            let stroke = InkStroke(tool: tool, color: InkColor(color),
-                                   width: tool == .pencil ? width * 0.8 : width, points: pts)
+            let stroke = pipe.finish()
             ctx.withCGContext { cg in InkRenderer.draw(InkDrawing(strokes: [stroke]), in: cg) }
         }
         .animation(Theme.Motion.snappy, value: width)

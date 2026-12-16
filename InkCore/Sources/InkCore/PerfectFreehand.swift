@@ -101,6 +101,7 @@ public struct InkStrokeOptions {
     public static func fountain(width: Double = 2.5) -> InkStrokeOptions {
         var o = pen(width: width)
         o.thinning = 0.75
+        o.streamline = 0.2
         o.start = InkTaperOptions(cap: true, taper: .distance(width * 2.5))
         o.end = InkTaperOptions(cap: true, taper: .distance(width * 3.5))
         return o
@@ -111,7 +112,7 @@ public struct InkStrokeOptions {
         var o = pen(width: width)
         o.thinning = 0.1
         o.smoothing = 0.6
-        o.streamline = 0.5
+        o.streamline = 0.25
         return o
     }
 
@@ -120,6 +121,23 @@ public struct InkStrokeOptions {
         var o = pen(width: width)
         o.thinning = 0.12
         o.smoothing = 0.6
+        o.streamline = 0.2
+        return o
+    }
+
+    /// Options for a finished stroke of `length` (centre-line, page points). Tapers scale with the
+    /// stroke: none under 12 pt (dots, small letters), a short one under 40 pt, full above.
+    /// Live drawing uses the same function with the running length, so pen-up never reshapes.
+    public static func forStroke(_ tool: InkTool, width: Double, length: Double) -> InkStrokeOptions {
+        var o = forTool(tool, width: width)
+        guard tool == .pen else { return o }
+        if length < 12 {
+            o.start.taper = .none
+            o.end.taper = .none
+        } else if length < 40 {
+            o.start.taper = .distance(width * 1.2)
+            o.end.taper = .distance(width * 1.6)
+        }
         return o
     }
 

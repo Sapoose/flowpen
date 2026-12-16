@@ -281,6 +281,16 @@
         }
       }
     },
+    "Dark pages": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Karanlık sayfalar"
+          }
+        }
+      }
+    },
     "Dim paper": {
       "localizations": {
         "tr": {

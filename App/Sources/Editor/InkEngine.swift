@@ -516,9 +516,9 @@ final class InkPageView: UIView {
     static var lastPencilActivity: CFTimeInterval = 0
 
     // Live stroke state
-    private var filter = InkSmoothingFilter(parameters: .pen)
-    private var dynamics = InkPenDynamics(tool: .pen)
-    private let builder = InkLiveStrokeBuilder(options: .pen())
+    /// Live stroke pipeline (InkCore): screen-space 1€ filter → pen dynamics → length-aware
+    /// outline. The committed stroke comes out of the same pipeline.
+    private var pipeline: InkStrokePipeline?
     private var t0: TimeInterval = 0
     private var liveColor = InkColor.black
     private var liveTool = InkTool.pen
@@ -835,17 +835,16 @@ final class InkPageView: UIView {
         switch phase {
         case .began:
             liveTool = tool; liveColor = color; liveWidth = width
-            filter = InkSmoothingFilter(parameters: tool == .highlighter ? .highlighter : .pen)
-            dynamics = InkPenDynamics(tool: tool)
-            builder.reset(options: InkStrokeOptions.forTool(tool, width: width))
+            let p = InkStrokePipeline(tool: tool, color: color, width: width, scale: Double(max(displayScale, 0.1)))
+            pipeline = p
             prepareLiveLayers(color: color, tool: tool)
-            builder.add(dynamics.apply(filter.filter(pagePoint(touch))))
+            p.add(pagePoint(touch))
             updateLive(touch: touch, event: event)
         case .moved:
-            for t in samples(touch, event) { builder.add(dynamics.apply(filter.filter(pagePoint(t)))) }
+            for t in samples(touch, event) { pipeline?.add(pagePoint(t)) }
             updateLive(touch: touch, event: event)
         case .ended:
-            if let event { for t in samples(touch, event) { builder.add(dynamics.apply(filter.filter(pagePoint(t)))) } }
+            if let event { for t in samples(touch, event) { pipeline?.add(pagePoint(t)) } }
             commitLiveStroke()
         case .cancelled:
             commitLiveStroke()                       // keep what was drawn so far
@@ -853,12 +852,13 @@ final class InkPageView: UIView {
     }
 
     private func updateLive(touch: UITouch, event: UIEvent?) {
-        let path = InkRenderer.outlinePath(builder.outline())
+        guard let pipeline else { return }
+        let path = InkRenderer.outlinePath(pipeline.outline())
         var predictedPath: CGPath?
-        if let last = builder.inputs.last, let predictedTouches = event?.predictedTouches(for: touch), !predictedTouches.isEmpty {
+        if let last = pipeline.inputs.last, let predictedTouches = event?.predictedTouches(for: touch), !predictedTouches.isEmpty {
             var pts = [last]
             for t in predictedTouches.prefix(4) { pts.append(pagePoint(t)) }
-            var o = builder.options
+            var o = pipeline.options
             o.last = true
             predictedPath = InkRenderer.outlinePath(PerfectFreehand.stroke(pts, options: o))
         }
@@ -875,16 +875,14 @@ final class InkPageView: UIView {
         live.path = nil
         predicted.path = nil
         CATransaction.commit()
-        builder.reset()
+        pipeline = nil
     }
 
     private func commitLiveStroke() {
-        builder.add(contentsOf: filter.finish().map { dynamics.apply($0) })
-        let inputs = builder.inputs
-        guard !inputs.isEmpty else { clearLive(); return }
-        // Committed from exactly the live points (storage simplification happens at save time),
-        // so the shape does not shift at pen-up.
-        var stroke = InkStroke(tool: liveTool, color: liveColor, width: liveWidth, points: inputs)
+        guard let pipeline, !pipeline.isEmpty else { clearLive(); return }
+        // Committed from exactly the live pipeline (storage simplification happens at save time),
+        // so the shape does not shift at pen-up; finish() snaps onto the pen-up point.
+        var stroke = pipeline.finish()
         if liveTool == .highlighter, snapsHighlighterToText { stroke = straightened(stroke) }
         let old = drawing
         drawing.strokes.append(stroke)
@@ -899,7 +897,7 @@ final class InkPageView: UIView {
         live.path = nil
         predicted.path = nil
         CATransaction.commit()
-        builder.reset()
+        self.pipeline = nil
         let rect = stroke.bounds.cgRect
         syncTiles(invalidate: rect)
         showPending(pending, covering: rect)

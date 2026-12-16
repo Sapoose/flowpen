@@ -18,6 +18,12 @@ public struct InkPenDynamics: Sendable {
 
     private var last: InkPoint?
     private var factor: Double = 1
+    /// Running stroke length in screen points (page length × `scale`).
+    private var screenLength: Double = 0
+    /// Screen points per page point (zoom); dynamics thresholds are in screen points.
+    public var scale: Double = 1
+    /// Thinning of the stroke's outline options (for the minimum-width floor).
+    public var thinning: Double = 0.75
 
     public init(tool: InkTool, nibAngle: Double = -Double.pi / 4, hairline: Double = 0.3) {
         self.tool = tool
@@ -28,27 +34,47 @@ public struct InkPenDynamics: Sendable {
     public mutating func reset() {
         last = nil
         factor = 1
+        screenLength = 0
+    }
+
+    /// Lowest pressure that keeps the outline ≥ `minWidth` × nominal width
+    /// (perfect-freehand: diameter = size · (1 − t + 2t·p)).
+    static func pressureFloor(thinning t: Double, minWidth: Double) -> Double {
+        guard t > 1e-6 else { return 0 }
+        return Swift.max(0, (t - (1 - minWidth)) / (2 * t))
     }
 
     public mutating func apply(_ p: InkPoint) -> InkPoint {
         guard tool == .pen, p.isFinite else { return p }
         defer { last = p }
-        guard let l = last else { return p }
+        // Small strokes (letters, dots) keep ≥ 60 % of the nominal width.
+        let floor = Self.pressureFloor(thinning: thinning, minWidth: 0.6)
+        guard let l = last else {
+            var out = p
+            out.pressure = Swift.max(floor, Swift.min(1, p.pressure))
+            return out
+        }
         let d = p.vec - l.vec
         let len = d.length
+        screenLength += len * scale
+        // Directional (nib) and speed effects fade in only after ~20 screen pt, full by ~60 pt,
+        // so small handwriting behaves like an ordinary pen.
+        let weight = Swift.min(1, Swift.max(0, (screenLength - 20) / 40))
         var target = factor
         if len > 0.05 {
             let dt = Swift.max(p.time - l.time, 1.0 / 240)
-            let speed = len / dt
+            let speed = len * scale / dt
             let velocity = 1 - 0.45 * Swift.min(1, speed / 1200)
             let nib = InkVec(cos(nibAngle), sin(nibAngle))
             let across = abs(d.cross(nib)) / len           // |sin(angle to the nib edge)|
             let direction = hairline + (1 - hairline) * across
-            target = velocity * direction
+            target = 1 + (velocity * direction - 1) * weight
         }
         factor += (target - factor) * 0.35
         var out = p
-        out.pressure = Swift.max(0.02, Swift.min(1, p.pressure * factor * 1.35))
+        let boosted = p.pressure * (1 + 0.35 * weight) * factor
+        let minPressure = weight < 1 ? floor * (1 - weight) : 0
+        out.pressure = Swift.max(Swift.max(0.02, minPressure), Swift.min(1, boosted))
         return out
     }
 }

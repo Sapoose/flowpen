@@ -174,12 +174,15 @@ final class PageToneState: @unchecked Sendable {
         return body()
     }
 
-    /// Applies the tone over content already drawn in `rect` of `ctx` (page space):
-    /// Dark PDF = white with `.difference` (inverts the page), Dim paper = warm `.multiply`.
-    static func apply(in ctx: CGContext, rect: CGRect) {
+    /// Applies the tone over the content already drawn into `ctx`. Fills the context's clip
+    /// bounds in whatever coordinates PDFKit set up (box origin, rotation), i.e. the whole page
+    /// (or tile) — never a shifted rect. `allowDark`: only our own blank/template pages invert;
+    /// imported PDF pages never do (photos would turn into negatives).
+    static func apply(in ctx: CGContext, rect: CGRect, allowDark: Bool) {
         if Thread.current.threadDictionary[skipKey] != nil { return }
         let tone = shared.tone
-        guard tone != .original else { return }
+        guard tone != .original, tone != .dark || allowDark else { return }
+        let area = ctx.boundingBoxOfClipPath.union(rect)
         ctx.saveGState()
         switch tone {
         case .dark:
@@ -191,7 +194,7 @@ final class PageToneState: @unchecked Sendable {
         case .original:
             break
         }
-        ctx.fill(rect)
+        ctx.fill(area)
         ctx.restoreGState()
     }
 }
@@ -201,7 +204,7 @@ final class PageToneState: @unchecked Sendable {
 final class TonedPDFPage: PDFPage {
     override func draw(with box: PDFDisplayBox, to context: CGContext) {
         super.draw(with: box, to: context)
-        PageToneState.apply(in: context, rect: bounds(for: box))
+        PageToneState.apply(in: context, rect: bounds(for: box), allowDark: false)
     }
 }
 

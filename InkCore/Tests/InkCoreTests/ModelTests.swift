@@ -136,11 +136,33 @@ final class ModelTests: XCTestCase {
             return sum / 19
         }
         // Along the 45° nib (rising to the right) vs. across it.
-        let along = meanPressure(dx: 1, dy: -1)
-        let across = meanPressure(dx: 1, dy: 1)
+        // Long strokes (~170 pt): the nib effect is fully faded in after ~60 screen pt.
+        let along = meanPressure(dx: 3, dy: -3)
+        let across = meanPressure(dx: 3, dy: 3)
         XCTAssertGreaterThan(across, along * 1.8)
         var ballpoint = InkPenDynamics(tool: .ballpoint)
         let p = InkPoint(x: 1, y: 2, pressure: 0.4, time: 0)
         XCTAssertEqual(ballpoint.apply(p), p)
+    }
+
+    func testTinyStrokeKeepsWidthAndEndsOnLastPoint() {
+        for tool in [InkTool.pen, .ballpoint, .pencil] {
+            let pipe = InkStrokePipeline(tool: tool, color: .black, width: 2.5, scale: 1.3)
+            // A small "i" stem: 6 points over 4 pt, light pressure, slow.
+            var last = InkPoint(x: 0, y: 0)
+            for i in 0..<6 {
+                last = InkPoint(x: 100 + Double(i) * 0.1, y: 100 + Double(i) * 0.8, pressure: 0.15, time: Double(i) / 120)
+                pipe.add(last)
+            }
+            let stroke = pipe.finish()
+            let end = stroke.points.last!
+            XCTAssertEqual(end.x, last.x, accuracy: 1e-9, "\(tool) must end on the pen-up point")
+            XCTAssertEqual(end.y, last.y, accuracy: 1e-9)
+            // Width across a vertical stem = outline x-extent.
+            let o = InkRect(bounding: stroke.outline())
+            XCTAssertGreaterThanOrEqual(o.width, 0.6 * 2.5 * 0.98, "\(tool) tiny stroke too thin: \(o.width)")
+            // Live outline at pen-up equals the committed outline (same options).
+            XCTAssertEqual(stroke.strokeOptions().start.taper, .none)
+        }
     }
 }

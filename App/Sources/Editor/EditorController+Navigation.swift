@@ -194,8 +194,19 @@ extension EditorController {
     /// The tone is drawn by the pages themselves (TonedPDFPage / BlankPaperPage) inside
     /// PDFKit's tile rendering; re-attach the document so every visible tile is redrawn,
     /// keeping zoom and scroll position.
+    /// Dark PDF is only offered (and applied) for notebooks made of our own blank pages.
+    var hasPDFPages: Bool {
+        meta.pages.contains { if case .blank = $0.kind { return false } else { return true } }
+    }
+
+    /// The tone actually used: "Dark" falls back to "Original" when the notebook has PDF pages.
+    var effectivePageTone: EditorPrefs.PageTone {
+        let t = EditorPrefs.shared.pageTone
+        return t == .dark && hasPDFPages ? .original : t
+    }
+
     func applyPageTone() {
-        let tone = EditorPrefs.shared.pageTone
+        let tone = effectivePageTone
         guard PageToneState.shared.tone != tone else { return }
         PageToneState.shared.tone = tone
         for o in overlays.values { o.inkView?.darkPage = tone == .dark }

@@ -455,7 +455,9 @@ struct EditorView: View {
                 Picker(selection: $prefs.pageToneRaw) {
                     Text("Original", tableName: "Editor").tag(EditorPrefs.PageTone.original.rawValue)
                     Text("Dim paper", tableName: "Editor").tag(EditorPrefs.PageTone.warm.rawValue)
-                    Text("Dark PDF", tableName: "Editor").tag(EditorPrefs.PageTone.dark.rawValue)
+                    if !editor.hasPDFPages {
+                        Text("Dark pages", tableName: "Editor").tag(EditorPrefs.PageTone.dark.rawValue)
+                    }
                 } label: {
                     Label { Text("Page tone", tableName: "Editor") } icon: { Image(systemName: "circle.lefthalf.filled") }
                 }

@@ -72,12 +72,20 @@ public struct InkStroke: Equatable, Identifiable, Sendable {
         pointBounds = r
     }
 
+    /// Centre-line length in page points.
+    public var length: Double {
+        guard points.count > 1 else { return 0 }
+        var l = 0.0
+        for i in 1..<points.count { l += points[i].vec.distance(to: points[i - 1].vec) }
+        return l
+    }
+
     /// Centre-line positions.
     public var positions: [InkVec] { points.map { $0.vec } }
 
     /// Recommended outline options for this stroke's tool and width (`last: true`, finished stroke).
     public func strokeOptions() -> InkStrokeOptions {
-        var o = InkStrokeOptions.forTool(tool, width: width)
+        var o = InkStrokeOptions.forStroke(tool, width: width, length: length)
         o.last = true
         return o
     }
