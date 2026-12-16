@@ -21,6 +21,19 @@ final class PocketTests: XCTestCase {
         add(attachment)
     }
 
+    /// Waits for `el` to become hittable (drawer spring-in, cell layout). If XCTest's accessibility
+    /// hit test still refuses it, sends a real touch at its centre instead; the following assertions
+    /// (sticker appears, etc.) then prove the control actually responds to a finger.
+    private func tapWhenReady(_ el: XCUIElement, timeout: TimeInterval = 5) {
+        XCTAssertTrue(el.waitForExistence(timeout: timeout), "\(el) missing")
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: el)
+        if XCTWaiter().wait(for: [hittable], timeout: timeout) == .completed {
+            el.tap()
+        } else {
+            el.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
+        }
+    }
+
     private func launchAndOpenNotebook(_ args: [String]) {
         app = XCUIApplication()
         app.launchArguments = args
@@ -39,7 +52,7 @@ final class PocketTests: XCTestCase {
         launchAndOpenNotebook(["-uitest"])
         let button = element("pocketButton")
         if button.waitForExistence(timeout: 5) {
-            button.tap()
+            tapWhenReady(button)
         } else {
             launchAndOpenNotebook(["-uitest", "-pocket-open"])
         }
@@ -57,7 +70,7 @@ final class PocketTests: XCTestCase {
         let cell = element("pocketItem-\(title)")
         XCTAssertTrue(cell.waitForExistence(timeout: 5), "Seeded Pocket item missing")
         XCTAssertTrue(element("pocketItem-Formula sheet").exists, "Second seeded item missing")
-        cell.tap()
+        tapWhenReady(cell)
 
         let sticker = element("pocketSticker-\(title)")
         XCTAssertTrue(sticker.waitForExistence(timeout: 5), "Sticker did not appear")
@@ -85,14 +98,14 @@ final class PocketTests: XCTestCase {
         XCTAssertGreaterThan(resized.height, moved.height + 10, "Aspect not kept while resizing")
 
         // Second sticker too, then the screenshot.
-        element("pocketItem-Formula sheet").tap()
+        tapWhenReady(element("pocketItem-Formula sheet"))
         XCTAssertTrue(element("pocketSticker-Formula sheet").waitForExistence(timeout: 5))
         sleep(1)
         shot("40-pocket")
 
         // Pin the first, close the drawer: pinned stays, unpinned hides.
-        element("pocketStickerPin-\(title)").tap()
-        element("pocketDrawerClose").tap()
+        tapWhenReady(element("pocketStickerPin-\(title)"))
+        tapWhenReady(element("pocketDrawerClose"))
         sleep(1)
         XCTAssertTrue(sticker.exists, "Pinned sticker should stay when the drawer closes")
         XCTAssertFalse(element("pocketSticker-Formula sheet").exists, "Unpinned sticker should hide")

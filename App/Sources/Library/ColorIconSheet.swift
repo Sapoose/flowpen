@@ -43,6 +43,7 @@ struct ColorIconSheet: View {
         .frame(width: 340)
         .frame(minHeight: 360, maxHeight: 460)
         .background(Theme.Colors.bg)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("colorIconSheet")
     }
 

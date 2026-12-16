@@ -157,7 +157,10 @@ final class EditorTests: XCTestCase {
 
         // Two-finger tap = undo, three-finger tap = redo (hand mode: fingers don't draw).
         element("tool-hand").tap()
-        canvas.twoFingerTap()
+        // PDFView's internal scroll view is reported as covering the "pdfView" element, so the
+        // gesture targets that scroll view (same frame) instead.
+        let scroller = app.scrollViews.allElementsBoundByIndex.first { $0.frame.height > 400 && $0.frame.width > 400 }
+        (scroller ?? app.windows.firstMatch).twoFingerTap()
         sleep(1)
         XCTAssertTrue(redo.isEnabled, "Two-finger tap should undo")
         XCTAssertEqual(app.state, .runningForeground)

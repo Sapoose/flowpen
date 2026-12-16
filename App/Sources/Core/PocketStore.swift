@@ -599,7 +599,8 @@ enum PocketSamples {
                 let r = CGRect(x: pad + CGFloat(p.col) * cell, y: header + CGFloat(p.row) * cell + extra,
                                width: cell, height: cell).insetBy(dx: gap / 2, dy: gap / 2)
                 tint(z: z, row: p.row, col: p.col).setFill()
-                ctx.fill(r)
+                // `fill(_:)` uses the copy blend mode (UIRectFill): translucent tints would punch to black.
+                ctx.fill(r, blendMode: .normal)
                 rule.setStroke()
                 ctx.cgContext.setLineWidth(1.5)
                 ctx.cgContext.stroke(r)

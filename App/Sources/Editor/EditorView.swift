@@ -166,10 +166,15 @@ struct EditorView: View {
 
     private func canvasArea(top: CGFloat) -> some View {
         ZStack {
+            // The page itself never resizes for the keyboard (no PDF re-layout while typing) …
             EditorCanvasRepresentable(controller: editor)
+                .ignoresSafeArea(.keyboard)
             PageScrubber(editor: editor, visible: editor.isScrolling)
                 .padding(.top, top + 8)
                 .padding(.bottom, 64)
+                .ignoresSafeArea(.keyboard)
+            // … but the pill / stepper / toast stay above the keyboard (the page-jump field and
+            // its Go button must remain tappable).
             VStack(spacing: 10) {
                 Spacer()
                 if let t = editor.toast {
@@ -202,7 +207,6 @@ struct EditorView: View {
             .animation(Theme.Motion.fade, value: ai.chipsVisible)
         }
         .clipped()
-        .ignoresSafeArea(.keyboard)
     }
 
     // MARK: Side panels (push the page; one at a time)

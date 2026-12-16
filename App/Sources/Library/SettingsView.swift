@@ -95,6 +95,7 @@ struct SettingsView: View {
         }
         .background(Theme.Colors.bg.ignoresSafeArea())
         .task { await loadUsage() }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settingsSheet")
     }
 

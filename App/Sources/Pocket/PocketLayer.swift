@@ -337,6 +337,8 @@ struct PocketDrawer: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PocketCellStyle())
+        // One accessibility element per cell (the image and title were exposed as separate children).
+        .accessibilityElement(children: .combine)
         .animation(Theme.Motion.snappy, value: isOpen)
         .contextMenu {
             Button {

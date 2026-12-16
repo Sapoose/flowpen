@@ -357,6 +357,7 @@ struct IncomingPicker: View {
         .hairline(radius: 14)
         .elevation(.high)
         .padding(.horizontal, Theme.Space.l)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("incomingPicker")
     }
 }

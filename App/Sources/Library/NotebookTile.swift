@@ -442,6 +442,7 @@ struct ContinueShelf: View {
                 }
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("continueShelf")
     }
 }

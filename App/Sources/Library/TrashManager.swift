@@ -64,6 +64,7 @@ struct TrashManager: View {
                 }
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("trashManager")
     }
 

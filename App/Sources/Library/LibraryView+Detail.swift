@@ -653,6 +653,7 @@ extension LibraryView {
         .frame(maxWidth: 520)
         .floatingChrome(radius: Theme.Radius.toolbar)
         .padding(.horizontal, Theme.Space.l)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("selectionBar")
     }
 
