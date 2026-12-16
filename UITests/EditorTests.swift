@@ -78,7 +78,9 @@ final class EditorTests: XCTestCase {
     }
 
     private func pillValue() -> String {
-        (element("pagePill").value as? String) ?? ""
+        let pill = element("pagePill")
+        _ = pill.waitForExistence(timeout: 5)   // the pill animates back after the jump field closes
+        return (pill.value as? String) ?? ""
     }
 
     private func totalPages() -> Int {
