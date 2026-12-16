@@ -114,7 +114,9 @@ enum SpacedPDFPage {
             c.scaleBy(x: 1, y: -1)
             layout.draw(cgPage: cg, in: c)
         }
-        guard let doc = PDFDocument(data: data), let made = doc.page(at: 0),
+        guard let doc = PDFDocument(data: data) else { return nil }
+        doc.delegate = TonedPageFactory.shared            // page tone (see TonedPDFPage)
+        guard let made = doc.page(at: 0),
               let out = made.copy() as? PDFPage else { return nil }
         registry.setObject(Box(layout), forKey: out)
         return out

@@ -191,11 +191,25 @@ extension EditorController {
 
     // MARK: Page tone
 
+    /// The tone is drawn by the pages themselves (TonedPDFPage / BlankPaperPage) inside
+    /// PDFKit's tile rendering; re-attach the document so every visible tile is redrawn,
+    /// keeping zoom and scroll position.
     func applyPageTone() {
         let tone = EditorPrefs.shared.pageTone
-        for o in overlays.values {
-            o.applyTone(tone)
-            o.inkView?.darkPage = tone == .dark
+        guard PageToneState.shared.tone != tone else { return }
+        PageToneState.shared.tone = tone
+        for o in overlays.values { o.inkView?.darkPage = tone == .dark }
+        guard let doc = pdfView.document else { return }
+        let scale = pdfView.scaleFactor
+        let wasAuto = pdfView.autoScales
+        let offset = scrollView?.contentOffset
+        pdfView.document = nil
+        pdfView.document = doc
+        if !wasAuto { pdfView.autoScales = false; pdfView.scaleFactor = scale }
+        pdfView.layoutDocumentView()
+        if let offset {
+            scrollView?.setContentOffset(offset, animated: false)
+            DispatchQueue.main.async { [weak self] in self?.scrollView?.setContentOffset(offset, animated: false) }
         }
     }
 

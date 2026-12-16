@@ -149,3 +149,64 @@ struct NotebookExtras: Codable, Equatable {
     }
 
 }
+
+// MARK: - Page tone rendering (inside PDFKit's own tile drawing)
+
+/// Current page tone for PDFKit's render threads (lock-protected), plus a per-thread opt-out
+/// used while rendering thumbnails / AI images so those stay untoned.
+final class PageToneState: @unchecked Sendable {
+    static let shared = PageToneState()
+    private let lock = NSLock()
+    private var _tone: EditorPrefs.PageTone = .original
+    private static let skipKey = "flowpen.pageTone.skip"
+
+    var tone: EditorPrefs.PageTone {
+        get { lock.lock(); defer { lock.unlock() }; return _tone }
+        set { lock.lock(); _tone = newValue; lock.unlock() }
+    }
+
+    /// Runs `body` with toning disabled on the current thread (PDFPage.thumbnail draws synchronously).
+    static func withoutTone<T>(_ body: () -> T) -> T {
+        let dict = Thread.current.threadDictionary
+        let previous = dict[skipKey]
+        dict[skipKey] = true
+        defer { dict[skipKey] = previous }
+        return body()
+    }
+
+    /// Applies the tone over content already drawn in `rect` of `ctx` (page space):
+    /// Dark PDF = white with `.difference` (inverts the page), Dim paper = warm `.multiply`.
+    static func apply(in ctx: CGContext, rect: CGRect) {
+        if Thread.current.threadDictionary[skipKey] != nil { return }
+        let tone = shared.tone
+        guard tone != .original else { return }
+        ctx.saveGState()
+        switch tone {
+        case .dark:
+            ctx.setBlendMode(.difference)
+            ctx.setFillColor(UIColor(white: 0.93, alpha: 1).cgColor)    // soft black page, soft white text
+        case .warm:
+            ctx.setBlendMode(.multiply)
+            ctx.setFillColor(UIColor(red: 0xDD / 255, green: 0xD5 / 255, blue: 0xC4 / 255, alpha: 1).cgColor)
+        case .original:
+            break
+        }
+        ctx.fill(rect)
+        ctx.restoreGState()
+    }
+}
+
+/// Real PDF pages (instances made by PDFKit from document data, never empty pages) that apply
+/// the page tone after PDFKit draws their content — no extra rendering pass.
+final class TonedPDFPage: PDFPage {
+    override func draw(with box: PDFDisplayBox, to context: CGContext) {
+        super.draw(with: box, to: context)
+        PageToneState.apply(in: context, rect: bounds(for: box))
+    }
+}
+
+/// Document delegate that makes PDFKit instantiate `TonedPDFPage` for every page it loads.
+final class TonedPageFactory: NSObject, PDFDocumentDelegate {
+    static let shared = TonedPageFactory()
+    func classForPage() -> AnyClass { TonedPDFPage.self }
+}

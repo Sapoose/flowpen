@@ -134,7 +134,7 @@ extension EditorController: AIPageProvider {
         let maxPixels: CGFloat = 12_000_000
         let s = min(max(scale, 0.1), sqrt(maxPixels / (size.width * size.height)))
         let px = CGSize(width: max((size.width * s).rounded(), 1), height: max((size.height * s).rounded(), 1))
-        let base = page.thumbnail(of: px, for: .cropBox)   // single render of the PDF content
+        let base = PageToneState.withoutTone { page.thumbnail(of: px, for: .cropBox) }   // untoned
         let drawing = currentDrawing(for: pageID)
         guard !drawing.isEmpty else { return base }
         let format = UIGraphicsImageRendererFormat()

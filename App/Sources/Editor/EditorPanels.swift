@@ -171,7 +171,7 @@ final class ThumbnailLoader: @unchecked Sendable {
                     let box = Self.displayedSize(page)
                     guard box.width > 0, box.height > 0 else { once.resume(nil); return }
                     let size = CGSize(width: width, height: width * box.height / box.width)
-                    var result = page.thumbnail(of: size, for: .cropBox)
+                    var result = PageToneState.withoutTone { page.thumbnail(of: size, for: .cropBox) }
                     guard !op.isCancelled else { once.resume(nil); return }
                     if let drawing = InkStore.readOnly(folder: inkFolder, id: id), !drawing.isEmpty {
                         let base = result

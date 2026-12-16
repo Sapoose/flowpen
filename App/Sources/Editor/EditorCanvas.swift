@@ -201,8 +201,6 @@ final class PageOverlayView: UIView {
         didSet { if abs(oldValue - markerScale) > 0.001 { setNeedsLayout() } }
     }
 
-    /// GPU page tone (warm dim = multiply, dark PDF = difference), below the ink.
-    private let toneLayer = CALayer()
     private var markers: [MarginMarkerButton] = []
     private var spaceEdges: [CAShapeLayer] = []
     private var spaceRects: [CGRect] = []
@@ -235,10 +233,6 @@ final class PageOverlayView: UIView {
         backgroundColor = .clear
         isOpaque = false
         layer.shouldRasterize = false
-        toneLayer.actions = ["bounds": NSNull(), "position": NSNull(), "backgroundColor": NSNull(),
-                             "opacity": NSNull(), "compositingFilter": NSNull()]
-        toneLayer.isHidden = true
-        layer.insertSublayer(toneLayer, at: 0)
         if let canvas { addSubview(canvas) }
         if let inkView { addSubview(inkView) }
     }
@@ -248,11 +242,6 @@ final class PageOverlayView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         if let inkView, inkView.frame != bounds { inkView.frame = bounds }
-        if toneLayer.frame != bounds {
-            CATransaction.begin(); CATransaction.setDisableActions(true)
-            toneLayer.frame = bounds
-            CATransaction.commit()
-        }
         layoutCanvasForZoom()
         // 1 pt page edge at constant on-screen width (Theme v2: pages are outlined).
         layer.borderColor = UIColor(Theme.Colors.pageEdge).resolvedColor(with: traitCollection).cgColor
@@ -279,32 +268,6 @@ final class PageOverlayView: UIView {
         canvas.contentOffset = .zero
         canvas.transform = CGAffineTransform(scaleX: 1 / z, y: 1 / z)
         canvas.center = CGPoint(x: bounds.midX, y: bounds.midY)
-    }
-
-    /// Page tone composited on the GPU over the PDF content and under the ink. No re-rendering;
-    /// exports are unaffected (the layer only exists on screen).
-    /// - warm: multiply with a warm tone (opacity chosen so that even a plain alpha blend would
-    ///   give the same paper colour and readable text).
-    /// - dark: difference with near-white → inverted page content, ink drawn above stays as is.
-    func applyTone(_ tone: EditorPrefs.PageTone) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        switch tone {
-        case .original:
-            toneLayer.isHidden = true
-            toneLayer.compositingFilter = nil
-        case .warm:
-            toneLayer.isHidden = false
-            toneLayer.backgroundColor = UIColor(red: 0xB8 / 255, green: 0xA9 / 255, blue: 0x8A / 255, alpha: 1).cgColor
-            toneLayer.opacity = 0.42
-            toneLayer.compositingFilter = "multiplyBlendMode"
-        case .dark:
-            toneLayer.isHidden = false
-            toneLayer.backgroundColor = UIColor.white.cgColor
-            toneLayer.opacity = 0.9
-            toneLayer.compositingFilter = "differenceBlendMode"
-        }
-        CATransaction.commit()
     }
 
     /// Let touches that hit nothing interactive fall through to the PDF view (scrolling).
@@ -500,6 +463,7 @@ final class BlankPaperPage: PDFPage {
         context.scaleBy(x: 1, y: -1)
         style.draw(in: context, size: r.size)
         context.restoreGState()
+        PageToneState.apply(in: context, rect: r)
     }
 }
 

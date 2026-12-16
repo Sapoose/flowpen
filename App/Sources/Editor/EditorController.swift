@@ -239,6 +239,9 @@ final class EditorController: NSObject, ObservableObject {
         extras = NotebookExtras.load(for: notebook.id)
         ink = InkStore(folder: store.inkFolder(for: notebook.id))
         super.init()
+        // Pages of the original PDF are created as TonedPDFPage (copies keep the class).
+        sourceDocument?.delegate = TonedPageFactory.shared
+        PageToneState.shared.tone = EditorPrefs.shared.pageTone
         sharedUndo.levelsOfUndo = 50
         if TestMode.isUITest && ProcessInfo.processInfo.arguments.contains("-seedHeavyInk") {
             seedHeavyInkForStressTest()
@@ -667,7 +670,6 @@ final class EditorController: NSObject, ObservableObject {
         loadDrawing(into: o)
         refreshMarkers(on: o)
         applySpaceDecor(to: o)
-        o.applyTone(EditorPrefs.shared.pageTone)
         o.inkZoom = fitInkZoom
         evictIfNeeded(keep: id)
         return o
