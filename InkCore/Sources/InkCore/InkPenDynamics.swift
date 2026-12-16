@@ -18,6 +18,9 @@ public struct InkPenDynamics: Sendable {
 
     private var last: InkPoint?
     private var factor: Double = 1
+    /// Tangent over the last ~2.5 screen pt (stable on tiny segments) and its anchor.
+    private var tangent: InkVec?
+    private var anchor: InkPoint?
     /// Running stroke length in screen points (page length × `scale`).
     private var screenLength: Double = 0
     /// Screen points per page point (zoom); dynamics thresholds are in screen points.
@@ -35,6 +38,8 @@ public struct InkPenDynamics: Sendable {
         last = nil
         factor = 1
         screenLength = 0
+        tangent = nil
+        anchor = nil
     }
 
     /// Lowest pressure that keeps the outline ≥ `minWidth` × nominal width
@@ -57,16 +62,26 @@ public struct InkPenDynamics: Sendable {
         let d = p.vec - l.vec
         let len = d.length
         screenLength += len * scale
+        // Direction for the nib: a tangent over ≥ 2.5 screen pt, only updated by segments
+        // > 0.5 screen pt, so tiny back-and-forth samples never flip it.
+        if anchor == nil { anchor = l }
+        if let a = anchor, len * scale > 0.5 || tangent == nil {
+            let span = p.vec - a.vec
+            if span.length * scale >= 2.5 {
+                tangent = span.normalized
+                anchor = p
+            }
+        }
         // Directional (nib) and speed effects fade in only after ~20 screen pt, full by ~60 pt,
         // so small handwriting behaves like an ordinary pen.
         let weight = Swift.min(1, Swift.max(0, (screenLength - 20) / 40))
         var target = factor
-        if len > 0.05 {
+        if len > 0.05, let tan = tangent {
             let dt = Swift.max(p.time - l.time, 1.0 / 240)
             let speed = len * scale / dt
             let velocity = 1 - 0.45 * Swift.min(1, speed / 1200)
             let nib = InkVec(cos(nibAngle), sin(nibAngle))
-            let across = abs(d.cross(nib)) / len           // |sin(angle to the nib edge)|
+            let across = abs(tan.cross(nib))               // |sin(angle to the nib edge)|
             let direction = hairline + (1 - hairline) * across
             target = 1 + (velocity * direction - 1) * weight
         }

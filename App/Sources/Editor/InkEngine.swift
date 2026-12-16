@@ -496,7 +496,11 @@ final class InkPageView: UIView {
 
     private var tiles: InkTiledLayer?
     private var generation = 0
+    /// Live stroke = frozen body (fill) + round tip line (stroke) + guarded prediction (stroke),
+    /// drawn opaque inside one group whose opacity carries the ink alpha (no double-alpha overlap).
+    private let liveGroup = CALayer()
     private let live = CAShapeLayer()
+    private let liveTail = CAShapeLayer()
     private let predicted = CAShapeLayer()
     private let lassoLayer = CAShapeLayer()
     private let selectionLayer = CAShapeLayer()
@@ -557,11 +561,19 @@ final class InkPageView: UIView {
         isOpaque = false
         isUserInteractionEnabled = false
         accessibilityIdentifier = "inkView"
-        for l in [live, predicted] {
-            l.fillRule = .nonZero
-            l.strokeColor = nil
-            l.actions = ["path": NSNull(), "contents": NSNull(), "position": NSNull(), "bounds": NSNull()]
+        live.fillRule = .nonZero
+        live.strokeColor = nil
+        for l in [liveTail, predicted] {
+            l.fillColor = nil
+            l.lineCap = .round
+            l.lineJoin = .round
         }
+        for l in [live, liveTail, predicted] {
+            l.actions = ["path": NSNull(), "contents": NSNull(), "position": NSNull(), "bounds": NSNull(),
+                         "lineWidth": NSNull(), "strokeColor": NSNull(), "fillColor": NSNull()]
+            liveGroup.addSublayer(l)
+        }
+        liveGroup.actions = ["opacity": NSNull(), "position": NSNull(), "bounds": NSNull()]
         lassoLayer.fillColor = UIColor.clear.cgColor
         lassoLayer.strokeColor = UIColor(white: 0.25, alpha: 0.8).cgColor
         lassoLayer.lineDashPattern = [5, 4]
@@ -580,8 +592,7 @@ final class InkPageView: UIView {
             l.actions = ["path": NSNull(), "lineWidth": NSNull(), "opacity": NSNull()]
         }
         resumeTiles()
-        layer.addSublayer(live)
-        layer.addSublayer(predicted)
+        layer.addSublayer(liveGroup)
         layer.addSublayer(lassoLayer)
         layer.addSublayer(selectionLayer)
         layer.addSublayer(trailEdge)
@@ -610,7 +621,8 @@ final class InkPageView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let tiles, tiles.frame != bounds { tiles.frame = bounds }
-        for l in [live, predicted, lassoLayer, selectionLayer, trailEdge, trailFill, guideLayer, hoverLayer] where l.frame != bounds { l.frame = bounds }
+        for l in [liveGroup, live, liveTail, predicted, lassoLayer, selectionLayer, trailEdge, trailFill, guideLayer, hoverLayer]
+            where l.frame != bounds { l.frame = bounds }
         CATransaction.commit()
     }
 
@@ -817,12 +829,18 @@ final class InkPageView: UIView {
 
     private func prepareLiveLayers(color: InkColor, tool: InkTool) {
         let scale = UIScreen.main.scale * max(displayScale, 1)
-        let cg = InkRenderer.uiColor(color, tool: tool, darkPage: darkPage).cgColor
+        let ui = InkRenderer.uiColor(color, tool: tool, darkPage: darkPage)
+        var alpha: CGFloat = 1
+        ui.getRed(nil, green: nil, blue: nil, alpha: &alpha)
+        let opaque = ui.withAlphaComponent(1).cgColor
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for l in [live, predicted] {
+        liveGroup.opacity = Float(alpha)
+        live.fillColor = opaque
+        liveTail.strokeColor = opaque
+        predicted.strokeColor = opaque
+        for l in [live, liveTail, predicted] {
             l.contentsScale = min(scale, 12)
-            l.fillColor = cg
             l.path = nil
         }
         CATransaction.commit()
@@ -853,26 +871,59 @@ final class InkPageView: UIView {
 
     private func updateLive(touch: UITouch, event: UIEvent?) {
         guard let pipeline else { return }
-        let path = InkRenderer.outlinePath(pipeline.outline())
-        var predictedPath: CGPath?
-        if let last = pipeline.inputs.last, let predictedTouches = event?.predictedTouches(for: touch), !predictedTouches.isEmpty {
-            var pts = [last]
-            for t in predictedTouches.prefix(4) { pts.append(pagePoint(t)) }
-            var o = pipeline.options
-            o.last = true
-            predictedPath = InkRenderer.outlinePath(PerfectFreehand.stroke(pts, options: o))
+        // Frozen body (never changes once drawn) + round tip on the latest filtered point.
+        let frame = pipeline.liveFrame()
+        let body = frame.body.count > 2 ? InkRenderer.outlinePath(frame.body) : nil
+        let tail = CGMutablePath()
+        if let first = frame.tail.first {
+            tail.move(to: CGPoint(x: first.x, y: first.y))
+            if frame.tail.count == 1 { tail.addLine(to: CGPoint(x: first.x, y: first.y)) }
+            for v in frame.tail.dropFirst() { tail.addLine(to: CGPoint(x: v.x, y: v.y)) }
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        live.path = path
-        predicted.path = predictedPath
+        live.path = body
+        liveTail.lineWidth = CGFloat(frame.tipRadius * 2)
+        liveTail.path = tail
+        predicted.lineWidth = CGFloat(frame.tipRadius * 2)
+        predicted.path = predictionPath(from: pipeline, frame: frame, touch: touch, event: event)
         CATransaction.commit()
+    }
+
+    /// Short same-width continuation from the latest point: at most 2 predicted samples within
+    /// ~8 ms, dropped on tight curves (predicted direction > 30° off the recent tangent). Separate
+    /// layer: it never alters the drawn tail.
+    private func predictionPath(from pipeline: InkStrokePipeline, frame: InkLiveFrame, touch: UITouch,
+                                event: UIEvent?) -> CGPath? {
+        guard let predictedTouches = event?.predictedTouches(for: touch), !predictedTouches.isEmpty,
+              let tip = frame.tail.last, frame.tail.count >= 2 else { return nil }
+        // At most 2 predicted samples within ~8 ms; positions only (predicted force never
+        // touches `lastPressure`), filtered through COPIES of the pipeline state.
+        let raws = predictedTouches.prefix(2).filter { $0.timestamp - touch.timestamp <= 0.008 }.map { t -> InkPoint in
+            let p = t.preciseLocation(in: self)
+            return InkPoint(x: Double(p.x), y: Double(p.y), pressure: lastPressure ?? 0.5, time: t.timestamp - t0)
+        }
+        guard !raws.isEmpty else { return nil }
+        let tangent = tip - frame.tail[frame.tail.count - 2]
+        guard tangent.length > 0.05 else { return nil }
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: tip.x, y: tip.y))
+        var added = 0
+        for v in pipeline.predicted(raws) {
+            let d = v - tip
+            guard d.length > 0.2 else { continue }
+            guard d.dot(tangent) / (d.length * tangent.length) > cos(Double.pi / 6) else { return nil }  // tight curve
+            path.addLine(to: CGPoint(x: v.x, y: v.y))
+            added += 1
+        }
+        return added > 0 ? path : nil
     }
 
     private func clearLive() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         live.path = nil
+        liveTail.path = nil
         predicted.path = nil
         CATransaction.commit()
         pipeline = nil
@@ -895,6 +946,7 @@ final class InkPageView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         live.path = nil
+        liveTail.path = nil
         predicted.path = nil
         CATransaction.commit()
         self.pipeline = nil

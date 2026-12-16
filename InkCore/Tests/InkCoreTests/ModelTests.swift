@@ -149,20 +149,109 @@ final class ModelTests: XCTestCase {
         for tool in [InkTool.pen, .ballpoint, .pencil] {
             let pipe = InkStrokePipeline(tool: tool, color: .black, width: 2.5, scale: 1.3)
             // A small "i" stem: 6 points over 4 pt, light pressure, slow.
-            var last = InkPoint(x: 0, y: 0)
             for i in 0..<6 {
-                last = InkPoint(x: 100 + Double(i) * 0.1, y: 100 + Double(i) * 0.8, pressure: 0.15, time: Double(i) / 120)
-                pipe.add(last)
+                pipe.add(InkPoint(x: 100 + Double(i) * 0.1, y: 100 + Double(i) * 0.8, pressure: 0.15, time: Double(i) / 120))
             }
+            let live = pipe.inputs
             let stroke = pipe.finish()
-            let end = stroke.points.last!
-            XCTAssertEqual(end.x, last.x, accuracy: 1e-9, "\(tool) must end on the pen-up point")
-            XCTAssertEqual(end.y, last.y, accuracy: 1e-9)
+            XCTAssertEqual(stroke.points, live, "\(tool): commit must be the live input sequence (no pen-up snap)")
             // Width across a vertical stem = outline x-extent.
             let o = InkRect(bounding: stroke.outline())
             XCTAssertGreaterThanOrEqual(o.width, 0.6 * 2.5 * 0.98, "\(tool) tiny stroke too thin: \(o.width)")
             // Live outline at pen-up equals the committed outline (same options).
             XCTAssertEqual(stroke.strokeOptions().start.taper, .none)
+        }
+    }
+
+    // MARK: Live stability (no retroactive changes, steady tip)
+
+    private func tightCurve(rotated: Double = 0) -> [InkPoint] {
+        // A small "a"/loop: 3 pt radius, 60 samples at 240 Hz, slight pressure variation.
+        (0..<60).map { i in
+            let t = Double(i) / 59 * 1.8 * .pi
+            let x = 3 * cos(t) + Double(i) * 0.05, y = 3 * sin(t)
+            let rx = x * cos(rotated) - y * sin(rotated), ry = x * sin(rotated) + y * cos(rotated)
+            return InkPoint(x: 150 + rx, y: 150 + ry, pressure: 0.45 + 0.1 * sin(t * 3), time: Double(i) / 240)
+        }
+    }
+
+    func testLiveBodyNeverChangesRetroactively() {
+        for tool in [InkTool.pen, .ballpoint, .pencil] {
+            let pipe = InkStrokePipeline(tool: tool, color: .black, width: 2.5, scale: 1.5)
+            var previousLeft: [InkVec] = []
+            for p in tightCurve() {
+                pipe.add(p)
+                let f = pipe.liveFrame()
+                let left = Array(f.body.prefix(f.bodyLeftCount))
+                // Every left-side outline point of the previous frame except its newest 4 must be
+                // bit-identical now (frozen prefix; no end-noise skip in the live body).
+                if previousLeft.count > 4 {
+                    let stable = Array(previousLeft.dropLast(4))
+                    XCTAssertEqual(Array(left.prefix(stable.count)), stable, "\(tool): drawn ink changed")
+                }
+                previousLeft = left
+            }
+        }
+    }
+
+    func testLiveTipIsRoundAndMovesForward() {
+        let pipe = InkStrokePipeline(tool: .ballpoint, color: .black, width: 2.5, scale: 1.5)
+        let raw = tightCurve()
+        var lastTip: InkVec?
+        for (i, p) in raw.enumerated() {
+            pipe.add(p)
+            let f = pipe.liveFrame()
+            let tip = f.tail.last!
+            XCTAssertLessThan(tip.distance(to: pipe.inputs.last!.vec), 1.0, "tip must sit at the newest point")
+            if let lt = lastTip, i > 0 {
+                let dir = (raw[i].vec - raw[i - 1].vec).normalized
+                XCTAssertGreaterThan((tip - lt).dot(dir), -0.2, "tip jumped backwards at \(i)")
+            }
+            lastTip = tip
+        }
+        // Round tip: the same curve rotated gives the same tip radii (no direction dependence).
+        let a = InkStrokePipeline(tool: .ballpoint, color: .black, width: 2.5, scale: 1)
+        let b = InkStrokePipeline(tool: .ballpoint, color: .black, width: 2.5, scale: 1)
+        for (p, q) in zip(tightCurve(), tightCurve(rotated: 1.1)) {
+            a.add(p); b.add(q)
+            XCTAssertEqual(a.liveFrame().tipRadius, b.liveFrame().tipRadius, accuracy: 1e-9)
+        }
+    }
+
+    func testCommitEqualsFinalOutline() {
+        let pipe = InkStrokePipeline(tool: .pen, color: .black, width: 2.5, scale: 1)
+        for p in tightCurve() { pipe.add(p) }
+        let live = pipe.inputs
+        let stroke = pipe.finish()
+        XCTAssertEqual(stroke.outline(), PerfectFreehand.stroke(stroke.points, options: pipe.commitOptions(length: stroke.length)))
+        XCTAssertEqual(stroke.points, live)
+        XCTAssertEqual(pipe.commitOptions(length: stroke.length).start.taper, .none, "pen-up only adds the end taper")
+    }
+
+    func testNoRetractionBehindTipOnSmallLoops() {
+        // Cursive-like loops (r = 2–3 pt), 2 samples per frame: the previous frame's tip must still
+        // be covered by the current frame's ink (body or round tail) — nothing retracts behind it.
+        for (tool, scale) in [(InkTool.pen, 1.0), (.pen, 2.0), (.ballpoint, 1.0)] {
+            let pipe = InkStrokePipeline(tool: tool, color: .black, width: 2.2, scale: scale)
+            var prevTip: InkVec?
+            var worst = 0.0
+            var th = 0.0, t = 0.0
+            while th < 6 * .pi {
+                for _ in 0..<2 {
+                    pipe.add(InkPoint(x: 20 + 1.0 * th - 2.5 * sin(th), y: 20 - 2.5 * cos(th), pressure: 0.5, time: t))
+                    th += 0.12; t += 1.0 / 240
+                }
+                let f = pipe.liveFrame()
+                if let p = prevTip, f.body.count > 2 {
+                    var d = InkMath.polygonContains(f.body, p) ? 0 : Double.infinity
+                    for j in 0..<max(0, f.tail.count - 1) {
+                        d = min(d, max(0, InkMath.distance(p, segment: f.tail[j], f.tail[j + 1]) - f.tipRadius))
+                    }
+                    worst = max(worst, d)
+                }
+                prevTip = f.tail.last
+            }
+            XCTAssertLessThan(worst, 0.05, "\(tool) @\(scale): ink retracted \(worst) pt behind the tip")
         }
     }
 }

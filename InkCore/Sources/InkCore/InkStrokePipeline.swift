@@ -10,6 +10,19 @@
 
 import Foundation
 
+/// What to draw for the live stroke in one frame.
+/// - `body`: outline polygon of the FINAL samples only (every input except the newest two), so
+///   ink already drawn never changes between frames.
+/// - `tail`: centre line from the body's end to the newest filtered point, drawn as a round-capped
+///   line of `tipRadius` — a direction-independent tip that ends exactly on the latest point.
+public struct InkLiveFrame: Equatable {
+    public var body: [InkVec]
+    /// Number of leading `body` points that form the left side (the part that is frozen).
+    public var bodyLeftCount: Int
+    public var tail: [InkVec]
+    public var tipRadius: Double
+}
+
 public final class InkStrokePipeline {
     public let tool: InkTool
     public let color: InkColor
@@ -20,8 +33,17 @@ public final class InkStrokePipeline {
     private var filter: InkSmoothingFilter
     private var dynamics: InkPenDynamics
     private let builder: InkLiveStrokeBuilder
-    private var length: Double = 0
-    private var tier = -1
+    /// Live options: no tapers (the end taper depends on the total length and would reshape
+    /// already-drawn ink); the end taper is added once, on commit.
+    private let liveOptions: InkStrokeOptions
+
+    // Frozen body (append-only, Google Ink "stable" portion / tldraw anchor): outline left/right
+    // up to `frozenIndex` plus the outline state before it; each frame only the volatile part
+    // after it is recomputed — O(1) per frame and bit-identical where frozen.
+    private var frozenLeft: [InkVec] = []
+    private var frozenRight: [InkVec] = []
+    private var frozenState: PerfectFreehand.OutlineState?
+    private var frozenIndex = 0
 
     public init(tool: InkTool, color: InkColor, width: Double, scale: Double = 1) {
         self.tool = tool
@@ -29,20 +51,28 @@ public final class InkStrokePipeline {
         self.width = width
         self.scale = Swift.max(scale, 0.05)
         var params: InkSmoothingParameters = tool == .highlighter ? .highlighter : .pen
-        params.catchUpSteps = 1               // finish() snaps straight onto the pen-up point
+        if tool != .highlighter {
+            // Small, slow writing: a higher low-speed cutoff so loops don't shrink from lag
+            // (still smoothed — not raw).
+            params.minCutoff = 5
+            params.beta = 0.06
+        }
+        params.catchUpSteps = 0               // no pen-up glide: commit == last live frame
+        params.pressureCutoff = 9             // ≈ 18 ms pressure EMA: no width jitter at the tip
         filter = InkSmoothingFilter(parameters: params)
         dynamics = InkPenDynamics(tool: tool)
         dynamics.scale = self.scale
         dynamics.thinning = InkStrokeOptions.forTool(tool, width: width).thinning
-        builder = InkLiveStrokeBuilder(options: InkStrokeOptions.forStroke(tool, width: width, length: 0))
-        tier = Self.tier(0)
+        var o = InkStrokeOptions.forTool(tool, width: width)
+        o.start.taper = .none
+        o.end.taper = .none
+        liveOptions = o
+        builder = InkLiveStrokeBuilder(options: o)
     }
 
     public var inputs: [InkPoint] { builder.inputs }
-    public var options: InkStrokeOptions { builder.options }
+    public var options: InkStrokeOptions { liveOptions }
     public var isEmpty: Bool { builder.isEmpty }
-
-    private static func tier(_ length: Double) -> Int { length < 12 ? 0 : (length < 40 ? 1 : 2) }
 
     private func toScreen(_ p: InkPoint) -> InkPoint {
         InkPoint(x: p.x * scale, y: p.y * scale, pressure: p.pressure, time: p.time)
@@ -52,30 +82,93 @@ public final class InkStrokePipeline {
         InkPoint(x: p.x / scale, y: p.y / scale, pressure: p.pressure, time: p.time)
     }
 
-    private func append(_ p: InkPoint) {
-        if let last = builder.inputs.last { length += last.vec.distance(to: p.vec) }
-        builder.add(p)
-        let t = Self.tier(length)
-        if t != tier {
-            // Taper choice depends on the length; replay so live == committed (only twice per stroke).
-            tier = t
-            let all = builder.inputs
-            builder.reset(options: InkStrokeOptions.forStroke(tool, width: width, length: length))
-            builder.add(contentsOf: all)
-        }
-    }
-
-    /// Adds one raw input point (page coordinates).
+    /// Adds one REAL (coalesced) raw input point, page coordinates. Emitted points are final.
     public func add(_ raw: InkPoint) {
-        append(dynamics.apply(toPage(filter.filter(toScreen(raw)))))
+        builder.add(dynamics.apply(toPage(filter.filter(toScreen(raw)))))
     }
 
-    /// Live outline polygon (page coordinates).
+    /// Positions for predicted touches, filtered through COPIES of the filter/dynamics state
+    /// (the real state is untouched). Page coordinates.
+    public func predicted(_ raws: [InkPoint]) -> [InkVec] {
+        var f = filter
+        var d = dynamics
+        return raws.map { d.apply(toPage(f.filter(toScreen($0)))).vec }
+    }
+
+    /// Full live outline (round caps, no tapers) — kept for callers that want a single polygon.
     public func outline() -> [InkVec] { builder.outline() }
 
-    /// Pen-up: the stroke ends exactly at the last raw point.
+    /// Radius of the stroke at `pressure` with the live options.
+    private func radius(_ pressure: Double) -> Double {
+        PerfectFreehand.strokeRadius(size: liveOptions.size, thinning: liveOptions.thinning,
+                                     pressure: pressure, easing: liveOptions.easing)
+    }
+
+    /// Stable live frame: frozen body + round tip on the provisional (streamlined) newest point.
+    public func liveFrame() -> InkLiveFrame {
+        guard let tipPoint = builder.provisionalPoint() else {
+            return InkLiveFrame(body: [], bodyLeftCount: 0, tail: [], tipRadius: 0)
+        }
+        // Final stroke points, minus the newest one (its outline still depends on what follows).
+        var final = builder.finalStrokePoints
+        if !final.isEmpty { final.removeLast() }
+        guard final.count >= 2 else {
+            let pts = (builder.finalStrokePoints.map(\.point) + [tipPoint.point])
+            var tail: [InkVec] = []
+            for p in pts where tail.last != p { tail.append(p) }
+            return InkLiveFrame(body: [], bodyLeftCount: 0, tail: tail, tipRadius: Swift.max(radius(tipPoint.pressure), 0.25))
+        }
+        final[0].vector = final[1].vector
+        var params = PerfectFreehand.OutlineParams(points: final, options: liveOptions)
+        params.endSkip = 0
+        // The initial state averages the first 10 pressures: only freeze once they all exist.
+        let canFreeze = final.count > 12
+        var state = (canFreeze ? frozenState : nil) ?? PerfectFreehand.OutlineState(points: final, params: params)
+        var from = 0
+        var left: [InkVec] = [], right: [InkVec] = []
+        if canFreeze, frozenState != nil {
+            from = frozenIndex
+            left = frozenLeft
+            right = frozenRight
+        }
+        // A point is stable when ≥ 4 real samples behind the newest AND ≥ max(size, 3) behind by
+        // length; freeze up to there (the volatile part restarts from the frozen state, so the
+        // join direction is exact).
+        let total = final[final.count - 1].runningLength
+        let minBack = Swift.max(liveOptions.size, 3)
+        var target = from
+        if canFreeze {
+            while target + 1 <= final.count - 1 - 4 && total - final[target + 1].runningLength >= minBack { target += 1 }
+        }
+        var snapshot: PerfectFreehand.OutlineSnapshot?
+        PerfectFreehand.runOutline(final, from: from, state: &state, left: &left, right: &right, params: params,
+                                   snapshotAt: canFreeze && target > from ? target : -1, snapshot: &snapshot)
+        if let snapshot {
+            frozenState = snapshot.state
+            frozenIndex = target
+            frozenLeft = Array(left.prefix(snapshot.leftCount))
+            frozenRight = Array(right.prefix(snapshot.rightCount))
+        }
+        let body = PerfectFreehand.finishOutline(final, state: state, left: left, right: right, params: params)
+        // Tail: body end → the newest final point → provisional tip (where the next frame's body
+        // will be), as a round line at the body's radius at the join (no width step).
+        var tail = [final[final.count - 1].point]
+        if let next = builder.finalStrokePoints.last, next.point != tail.last { tail.append(next.point) }
+        if tipPoint.point != tail.last { tail.append(tipPoint.point) }
+        let joinRadius = state.radius > 0 ? state.radius : radius(final[final.count - 1].pressure)
+        return InkLiveFrame(body: body, bodyLeftCount: left.count, tail: tail, tipRadius: Swift.max(joinRadius, 0.25))
+    }
+
+    /// Commit options: the live options plus the end taper chosen from the final length.
+    public func commitOptions(length: Double) -> InkStrokeOptions {
+        var o = InkStrokeOptions.forStroke(tool, width: width, length: length)
+        o.last = true
+        return o
+    }
+
+    /// Pen-up: the committed stroke is the live input sequence (no extra snap / glide), so the
+    /// only change at pen-up is the end taper.
     public func finish() -> InkStroke {
-        for p in filter.finish() { append(dynamics.apply(toPage(p))) }
-        return InkStroke(tool: tool, color: color, width: width, points: builder.inputs)
+        InkStroke(tool: tool, color: color, width: width, points: builder.inputs)
     }
 }

@@ -112,7 +112,7 @@ public struct InkStrokeOptions {
         var o = pen(width: width)
         o.thinning = 0.1
         o.smoothing = 0.6
-        o.streamline = 0.25
+        o.streamline = 0.2
         return o
     }
 
@@ -130,12 +130,13 @@ public struct InkStrokeOptions {
     /// Live drawing uses the same function with the running length, so pen-up never reshapes.
     public static func forStroke(_ tool: InkTool, width: Double, length: Double) -> InkStrokeOptions {
         var o = forTool(tool, width: width)
+        // The live stroke has no start taper; keeping it off on commit means pen-up only adds the
+        // end taper (nothing behind the tip reshapes).
+        o.start.taper = .none
         guard tool == .pen else { return o }
         if length < 12 {
-            o.start.taper = .none
             o.end.taper = .none
         } else if length < 40 {
-            o.start.taper = .distance(width * 1.2)
             o.end.taper = .distance(width * 1.6)
         }
         return o
@@ -289,6 +290,10 @@ public enum PerfectFreehand {
         var taperStart: Double
         var taperEnd: Double
         var minDistance: Double
+        /// perfect-freehand END_NOISE_THRESHOLD: outline points within this length of the end are
+        /// skipped (the end cap covers them). Live bodies set it to 0 so already-drawn ink never
+        /// retracts/bulges as the stroke grows.
+        var endSkip: Double = 3
 
         init(points: [InkStrokePoint], options o: InkStrokeOptions) {
             size = o.size
@@ -372,7 +377,7 @@ public enum PerfectFreehand {
             let point = sp.point, vector = sp.vector, distance = sp.distance, runningLength = sp.runningLength
 
             // Skip points that are too close to the end of the line (except the last one).
-            if i < count - 1 && totalLength - runningLength < 3 { continue }
+            if i < count - 1 && totalLength - runningLength < p.endSkip { continue }
 
             if p.thinning != 0 {
                 if p.simulatePressure {

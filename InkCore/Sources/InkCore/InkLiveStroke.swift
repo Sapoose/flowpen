@@ -35,6 +35,19 @@ public final class InkLiveStrokeBuilder {
 
     public var isEmpty: Bool { inputs.isEmpty }
 
+    /// Streamlined stroke points that can no longer change (every input except the newest).
+    public var finalStrokePoints: [InkStrokePoint] { committed }
+
+    /// Streamlined position of the newest input as it will be once the next input arrives
+    /// (same lerp as a committed point), so a tip drawn there never retracts.
+    public func provisionalPoint() -> InkStrokePoint? {
+        guard let latest = inputs.last else { return nil }
+        guard var w = walker else {
+            return InkStrokePoint(point: latest.vec, pressure: latest.pressure, vector: .zero, distance: 0, runningLength: 0)
+        }
+        return w.step(latest, isLast: true, isComplete: false)
+    }
+
     public func reset(options: InkStrokeOptions? = nil) {
         if let options { var o = options; o.last = false; self.options = o }
         inputs.removeAll(keepingCapacity: true)
