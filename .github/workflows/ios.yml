@@ -64,7 +64,11 @@ jobs:
           xcrun simctl bootstatus "$ID" -b || true
 
       - name: Build and UI test
+        id: uitest
         if: ${{ github.event_name == 'push' || inputs.run_tests }}
+        # A failing UI test must not cost the runner: the archive below recompiles everything,
+        # so a compile error still stops the upload. The last step marks the run red.
+        continue-on-error: true
         env:
           FP_TEST_LIVE_AI: "1"
         run: |
@@ -183,3 +187,7 @@ jobs:
           name: archive-log
           path: archive-log.txt
           retention-days: 5
+
+      - name: Fail run if UI tests failed
+        if: ${{ always() && steps.uitest.outcome == 'failure' }}
+        run: exit 1
