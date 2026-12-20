@@ -77,6 +77,20 @@ public struct InkStrokeOptions {
     public var end = InkTaperOptions()
     /// The stroke is complete (TS `last`): the final point is used as-is instead of being streamlined.
     public var last: Bool = false
+    /// Outline points closer than this (stroke length) to the end are skipped (TS
+    /// END_NOISE_THRESHOLD = 3). FlowPen pens use 0 so a finished stroke keeps every point the live
+    /// stroke showed (3 pt is a whole small letter's tail).
+    public var endSkip: Double = 3
+    /// Minimum spacing between consecutive outline points; nil = TS (`size · smoothing`). Small values
+    /// keep curves round when zoomed in (outline count stays ≤ 1 per stroke point per side).
+    public var outlineSpacing: Double?
+    /// Input is ignored until the stroke is this long (TS: `size`), which draws the start as a
+    /// straight segment. nil = TS behaviour.
+    public var minimumLength: Double?
+    /// A direction reversal only gets a sharp-corner cap when the reversing segment is longer than
+    /// this × radius; shorter reversals (sensor jitter, pen-lift flicks) are dropped as noise.
+    /// 0 = TS behaviour (every reversal gets a cap).
+    public var cornerMinSegment: Double = 0
 
     public init(size: Double = 16, thinning: Double = 0.5, smoothing: Double = 0.5, streamline: Double = 0.5,
                 easing: @escaping (Double) -> Double = { $0 }, simulatePressure: Bool = true,
@@ -90,17 +104,31 @@ public struct InkStrokeOptions {
     /// Recommended Apple Pencil pen: pressure-varying width, light streamline (the live filter does
     /// most of the smoothing), round caps. `width` is the nominal stroke width in points.
     public static func pen(width: Double = 2.5) -> InkStrokeOptions {
-        InkStrokeOptions(size: width, thinning: 0.55, smoothing: 0.5, streamline: 0.45,
-                         easing: { $0 }, simulatePressure: false,
-                         start: InkTaperOptions(cap: true, taper: .none),
-                         end: InkTaperOptions(cap: true, taper: .none))
+        var o = InkStrokeOptions(size: width, thinning: 0.55, smoothing: 0.5, streamline: 0.45,
+                                 easing: { $0 }, simulatePressure: false,
+                                 start: InkTaperOptions(cap: true, taper: .none),
+                                 end: InkTaperOptions(cap: true, taper: .none))
+        o.applyHandwritingFidelity()
+        return o
     }
 
-    /// Fountain pen: strong pressure thinning, short start/end tapers (distance tapers keep the
-    /// live builder incremental). Pair with `InkPenDynamics` for speed + nib-angle variation.
+    /// FlowPen handwriting settings shared by every tool (small letters must survive intact):
+    /// no end-noise skip, dense outline (≈ 0.1 × size, ≥ 0.05 pt), a tiny minimum length (no
+    /// straight first segment) and no corner caps on jitter-sized reversals.
+    mutating func applyHandwritingFidelity() {
+        endSkip = 0
+        outlineSpacing = Swift.max(0.05, size * 0.1)
+        minimumLength = Swift.min(size, 0.15)
+        cornerMinSegment = 0.3
+    }
+
+    /// Fountain pen: moderate pressure thinning (typical writing ≈ nominal width, hardest ≈ 1.3×
+    /// after `InkPenDynamics`' pressure calibration). Pair with `InkPenDynamics` for speed +
+    /// nib-angle variation on large strokes. Tapers are only used by callers that ask for them;
+    /// strokes drawn in the editor (`forStroke`) have none, so pen-up never reshapes the ink.
     public static func fountain(width: Double = 2.5) -> InkStrokeOptions {
         var o = pen(width: width)
-        o.thinning = 0.75
+        o.thinning = 0.4
         o.streamline = 0.2
         o.start = InkTaperOptions(cap: true, taper: .distance(width * 2.5))
         o.end = InkTaperOptions(cap: true, taper: .distance(width * 3.5))
@@ -125,21 +153,26 @@ public struct InkStrokeOptions {
         return o
     }
 
-    /// Options for a finished stroke of `length` (centre-line, page points). Tapers scale with the
-    /// stroke: none under 12 pt (dots, small letters), a short one under 40 pt, full above.
-    /// Live drawing uses the same function with the running length, so pen-up never reshapes.
-    public static func forStroke(_ tool: InkTool, width: Double, length: Double) -> InkStrokeOptions {
+    /// Options for a finished (saved) stroke. Identical to the live options — no tapers for any
+    /// tool — so the saved stroke renders like the last live frame (pen-up never reshapes ink).
+    /// `length` is kept for API compatibility and no longer changes the result.
+    public static func forStroke(_ tool: InkTool, width: Double, length: Double = 0) -> InkStrokeOptions {
         var o = forTool(tool, width: width)
-        // The live stroke has no start taper; keeping it off on commit means pen-up only adds the
-        // end taper (nothing behind the tip reshapes).
         o.start.taper = .none
-        guard tool == .pen else { return o }
-        if length < 12 {
-            o.end.taper = .none
-        } else if length < 40 {
-            o.end.taper = .distance(width * 1.6)
-        }
+        o.end.taper = .none
         return o
+    }
+
+    /// Pressure (after `InkPenDynamics`) of ordinary writing for `tool`; used for the hover preview.
+    public static func typicalPressure(_ tool: InkTool) -> Double {
+        tool == .pen ? 0.5 : 0.7
+    }
+
+    /// Rendered diameter of ordinary writing with `tool` at nominal `width` (hover preview).
+    public static func typicalDiameter(_ tool: InkTool, width: Double) -> Double {
+        let o = forTool(tool, width: width)
+        return 2 * PerfectFreehand.strokeRadius(size: o.size, thinning: o.thinning,
+                                                pressure: typicalPressure(tool), easing: o.easing)
     }
 
     /// Options for a stroke tool.
@@ -154,10 +187,15 @@ public struct InkStrokeOptions {
 
     /// Recommended highlighter: constant width, no thinning, flat caps.
     public static func highlighter(width: Double = 14) -> InkStrokeOptions {
-        InkStrokeOptions(size: width, thinning: 0, smoothing: 0.5, streamline: 0.5,
-                         easing: { $0 }, simulatePressure: false,
-                         start: InkTaperOptions(cap: false, taper: .none),
-                         end: InkTaperOptions(cap: false, taper: .none))
+        var o = InkStrokeOptions(size: width, thinning: 0, smoothing: 0.5, streamline: 0.5,
+                                 easing: { $0 }, simulatePressure: false,
+                                 start: InkTaperOptions(cap: false, taper: .none),
+                                 end: InkTaperOptions(cap: false, taper: .none))
+        o.endSkip = 0
+        o.outlineSpacing = Swift.max(0.5, width * 0.1)
+        o.minimumLength = Swift.min(width, 0.5)
+        o.cornerMinSegment = 0.3
+        return o
     }
 }
 
@@ -213,7 +251,7 @@ public enum PerfectFreehand {
         var out: [InkStrokePoint] = []
         out.reserveCapacity(pts.count)
         out.append(firstStrokePoint(pts[0]))
-        var walker = StreamlineWalker(prev: out[0], t: t, size: size)
+        var walker = StreamlineWalker(prev: out[0], t: t, size: options.minimumLength ?? size)
         let max = pts.count - 1
         for i in 1..<pts.count {
             if let sp = walker.step(pts[i], isLast: i == max, isComplete: isComplete) { out.append(sp) }
@@ -293,7 +331,9 @@ public enum PerfectFreehand {
         /// perfect-freehand END_NOISE_THRESHOLD: outline points within this length of the end are
         /// skipped (the end cap covers them). Live bodies set it to 0 so already-drawn ink never
         /// retracts/bulges as the stroke grows.
-        var endSkip: Double = 3
+        var endSkip: Double
+        /// Reversals shorter than this × radius are noise (no corner cap, point skipped).
+        var cornerMinSegment: Double
 
         init(points: [InkStrokePoint], options o: InkStrokeOptions) {
             size = o.size
@@ -315,8 +355,10 @@ public enum PerfectFreehand {
             }
             taperStart = resolve(o.start.taper, size: o.size, total: totalLength)
             taperEnd = resolve(o.end.taper, size: o.size, total: totalLength)
-            let md = o.size * o.smoothing
+            let md = o.outlineSpacing ?? o.size * o.smoothing
             minDistance = md * md
+            endSkip = o.endSkip
+            cornerMinSegment = o.cornerMinSegment
         }
     }
 
@@ -330,6 +372,8 @@ public enum PerfectFreehand {
         var tl: InkVec
         var tr: InkVec
         var isPrevPointSharpCorner = false
+        /// Direction used for the end cap (set by the last point; nil = its own vector).
+        var endVector: InkVec?
 
         init(points: [InkStrokePoint], params p: OutlineParams) {
             // Initial pressure: average of the first ten points' (possibly simulated) pressures.
@@ -399,8 +443,25 @@ public enum PerfectFreehand {
             let nextVector = (i < count - 1 ? points[i + 1] : points[i]).vector
             let nextDpr = i < count - 1 ? vector.dot(nextVector) : 1.0
             let prevDpr = vector.dot(s.prevVector)
+            // Jitter-sized back-and-forth (a short reversal after which the stroke resumes its
+            // direction, or a tiny flick at the very end) is noise: no corner cap, and the point
+            // keeps the previous direction instead of flipping the outline. A real cusp (the
+            // stroke keeps going back) still gets its corner cap.
+            let noiseLength = p.cornerMinSegment * s.radius
+            if i > 0 && prevDpr < 0 && distance < noiseLength && !s.isPrevPointSharpCorner
+                && (i == count - 1 || nextVector.dot(s.prevVector) > 0) {
+                if i == count - 1 {
+                    let offset = s.prevVector.perpendicular * s.radius
+                    left.append(point - offset)
+                    right.append(point + offset)
+                    s.endVector = s.prevVector
+                }
+                continue
+            }
+            let nextIsNoise = i < count - 1 && nextDpr < 0 && points[i + 1].distance < noiseLength
+                && (i + 1 == count - 1 || points[i + 2].vector.dot(vector) > 0)
             let isPointSharpCorner = prevDpr < 0 && !s.isPrevPointSharpCorner
-            let isNextPointSharpCorner = nextDpr < 0
+            let isNextPointSharpCorner = nextDpr < 0 && !nextIsNoise
 
             if isPointSharpCorner || isNextPointSharpCorner {
                 // Draw a half-circle cap around a sharp corner.
@@ -425,10 +486,11 @@ public enum PerfectFreehand {
                 let offset = vector.perpendicular * s.radius
                 left.append(point - offset)
                 right.append(point + offset)
+                s.endVector = vector
                 continue
             }
 
-            let offset = nextVector.lerp(to: vector, nextDpr).perpendicular * s.radius
+            let offset = (nextIsNoise ? vector : nextVector.lerp(to: vector, nextDpr)).perpendicular * s.radius
             s.tl = point - offset
             if i <= 1 || s.pl.distanceSquared(to: s.tl) > p.minDistance {
                 left.append(s.tl)
@@ -486,7 +548,7 @@ public enum PerfectFreehand {
                 startCap.append(firstPoint + offsetA)
             }
 
-            let direction = (-points[points.count - 1].vector).perpendicular
+            let direction = (-(s.endVector ?? points[points.count - 1].vector)).perpendicular
             if p.taperEnd != 0 || (p.taperStart != 0 && points.count == 1) {
                 endCap.append(lastPoint)
             } else if p.capEnd {

@@ -129,17 +129,24 @@ final class ModelTests: XCTestCase {
         func meanPressure(dx: Double, dy: Double) -> Double {
             var dyn = InkPenDynamics(tool: .pen)
             var sum = 0.0
-            for i in 0..<40 {
-                let p = dyn.apply(InkPoint(x: Double(i) * dx, y: Double(i) * dy, pressure: 0.5, time: Double(i) / 120))
-                if i > 20 { sum += p.pressure }
+            for i in 0..<70 {
+                let p = dyn.apply(InkPoint(x: Double(i) * dx, y: Double(i) * dy, pressure: 0.7, time: Double(i) / 120))
+                if i > 50 { sum += p.pressure }
             }
             return sum / 19
         }
-        // Along the 45° nib (rising to the right) vs. across it.
-        // Long strokes (~170 pt): the nib effect is fully faded in after ~60 screen pt.
+        // Along the 45° nib (rising to the right) vs. across it, on a LARGE stroke (~300 pt): the
+        // nib effect is full once the stroke's diagonal passes 140 screen pt; hairline 0.55.
         let along = meanPressure(dx: 3, dy: -3)
         let across = meanPressure(dx: 3, dy: 3)
-        XCTAssertGreaterThan(across, along * 1.8)
+        XCTAssertGreaterThan(across, along * 1.5)
+        XCTAssertLessThan(across, along * 2)
+        // Small strokes (a letter, ~30 screen pt): no nib or speed effect at all.
+        var small = InkPenDynamics(tool: .pen)
+        for i in 0..<12 {
+            let p = small.apply(InkPoint(x: Double(i) * 2, y: Double(i) * -2, pressure: 0.7, time: Double(i) / 240))
+            XCTAssertEqual(p.pressure, InkPenDynamics.calibrated(0.7), accuracy: 1e-9)
+        }
         var ballpoint = InkPenDynamics(tool: .ballpoint)
         let p = InkPoint(x: 1, y: 2, pressure: 0.4, time: 0)
         XCTAssertEqual(ballpoint.apply(p), p)
@@ -244,6 +251,7 @@ final class ModelTests: XCTestCase {
                 let f = pipe.liveFrame()
                 if let p = prevTip, f.body.count > 2 {
                     var d = InkMath.polygonContains(f.body, p) ? 0 : Double.infinity
+                    if f.tail.count == 1 { d = min(d, max(0, p.distance(to: f.tail[0]) - f.tipRadius)) }
                     for j in 0..<max(0, f.tail.count - 1) {
                         d = min(d, max(0, InkMath.distance(p, segment: f.tail[j], f.tail[j + 1]) - f.tipRadius))
                     }

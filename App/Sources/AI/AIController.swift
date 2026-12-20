@@ -131,6 +131,12 @@ final class AIController: ObservableObject, AISelectionHandling {
     @Published private(set) var focusFollowupTick = 0
     /// What the pre-pass read in the current selection (nil until it arrives / offline).
     @Published private(set) var reading: AIReading?
+    /// True while the reading pre-pass for the current selection is in flight (the tray reserves
+    /// the "I read" row from the start so nothing moves when it lands).
+    @Published private(set) var readingPending = false
+    /// The tray shows the "I read" row for this selection (decided when the tray opens, so the
+    /// row never appears or disappears under the student's finger).
+    @Published private(set) var readingRowReserved = false
     /// The student's correction of `reading` ("Fix").
     @Published private(set) var readingOverride: String?
     /// Status pins for the open line-by-line check.
@@ -185,6 +191,10 @@ final class AIController: ObservableObject, AISelectionHandling {
     private var prefetched: (selection: AISelection, images: AIImages)?
     private var readingTask: Task<Void, Never>?
     private var queueTask: Task<Void, Never>?
+    /// NWPathMonitor briefly reports "unsatisfied" on Wi-Fi hand-offs: only treat the device as
+    /// offline after this long continuously offline. Back online is applied immediately.
+    private static let offlineDebounce: UInt64 = 2_500_000_000
+    private var offlineDebounceTask: Task<Void, Never>?
     private var jsCounter = 0
 
     init() {
@@ -197,12 +207,32 @@ final class AIController: ObservableObject, AISelectionHandling {
         }
         answerMode = AppSettings.shared.answerMode
         monitor.pathUpdateHandler = Self.pathHandler { [weak self] offline in
-            guard let self else { return }
-            let wasOffline = self.isOffline
-            self.isOffline = offline
-            if wasOffline && !offline { self.sendQueued(resetBackoff: true) }
+            self?.pathChanged(offline: offline)
         }
         monitor.start(queue: DispatchQueue(label: "flowpen.ai.path"))
+        #if DEBUG
+        let latexFailures = AIMathText.selfCheckFailures()
+        if !latexFailures.isEmpty { print("AIMathText self-check failed:\n" + latexFailures.joined(separator: "\n")) }
+        #endif
+    }
+
+    /// Debounced connectivity: offline only after `offlineDebounce` without a path; online at once.
+    private func pathChanged(offline: Bool) {
+        if offline {
+            guard !isOffline, offlineDebounceTask == nil else { return }
+            offlineDebounceTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: Self.offlineDebounce)
+                guard let self, !Task.isCancelled else { return }
+                self.offlineDebounceTask = nil
+                self.isOffline = true
+            }
+        } else {
+            offlineDebounceTask?.cancel()
+            offlineDebounceTask = nil
+            let wasOffline = isOffline
+            if wasOffline { isOffline = false }
+            if wasOffline { sendQueued(resetBackoff: true) }
+        }
     }
 
     /// Built outside the main actor: NWPathMonitor calls it on its own queue.
@@ -215,6 +245,7 @@ final class AIController: ObservableObject, AISelectionHandling {
 
     deinit {
         monitor.cancel()
+        offlineDebounceTask?.cancel()
         streamTask?.cancel()
         flushTask?.cancel()
     }
@@ -252,35 +283,46 @@ final class AIController: ObservableObject, AISelectionHandling {
         reading = nil
         readingOverride = nil
         prefetched = nil
+        readingPending = selection != nil && !isOffline
+        readingRowReserved = readingPending
         let storedTryFirst = UserDefaults.standard.bool(forKey: "aiTryFirst")
         if storedTryFirst != tryFirst { tryFirst = storedTryFirst }
         guard let sel = selection else { return }
         Task { [weak self] in await self?.refreshQuota() }
         readingTask = Task { [weak self, weak provider] in
-            let imgs = await AIRequestBuilder.makeImages(provider: provider, pageID: sel.pageID,
-                                                         region: sel.region, isFullPage: sel.isFullPage,
-                                                         outline: sel.outline)
-            guard let self, !Task.isCancelled, let imgs, self.selection == sel else { return }
-            self.prefetched = (sel, imgs)
-            guard !self.isOffline else { return }
-            let pageText = provider?.pageText(sel.pageID)
-            let text = "Read the selection (image 1). Do not solve it." +
-                (pageText.map { "\nExtracted page text (may be imperfect):\n" + String($0.prefix(1500)) } ?? "")
-            let messages: [[String: Any]] = [["role": "user", "content": [
-                AIRequestBuilder.imageBlock(imgs.crop), ["type": "text", "text": text]]]]
-            var body = AIRequestBuilder.body(mode: "read", tier: "haiku", pageInfo: self.pageInfoText(sel.pageID),
-                                             messages: messages)
-            body["followups"] = false
-            var raw = ""
-            do {
-                for try await event in AIClient.shared.ask(body: body) {
-                    if Task.isCancelled { return }
-                    if case .text(let t) = event { raw += t }
-                }
-            } catch { return }
-            guard !Task.isCancelled, self.selection == sel, let r = AIReading.parse(raw) else { return }
-            withAnimation(Theme.Motion.snappy) { self.reading = r }
+            let r = await self?.readSelection(sel, provider: provider)
+            guard let self, !Task.isCancelled, self.selection == sel else { return }
+            self.readingPending = false
+            // The tray reserved this row: only the text fades in, nothing moves.
+            if let r { withAnimation(Theme.Motion.fade) { self.reading = r } }
         }
+    }
+
+    /// Renders the selection images (kept for the first request) and runs the reading pre-pass.
+    private func readSelection(_ sel: AISelection, provider: AIPageProvider?) async -> AIReading? {
+        let imgs = await AIRequestBuilder.makeImages(provider: provider, pageID: sel.pageID,
+                                                     region: sel.region, isFullPage: sel.isFullPage,
+                                                     outline: sel.outline)
+        guard !Task.isCancelled, let imgs, self.selection == sel else { return nil }
+        self.prefetched = (sel, imgs)
+        guard !self.isOffline else { return nil }
+        let pageText = provider?.pageText(sel.pageID)
+        let text = "Read the selection (image 1). Do not solve it." +
+            (pageText.map { "\nExtracted page text (may be imperfect):\n" + String($0.prefix(1500)) } ?? "")
+        let messages: [[String: Any]] = [["role": "user", "content": [
+            AIRequestBuilder.imageBlock(imgs.crop), ["type": "text", "text": text]]]]
+        var body = AIRequestBuilder.body(mode: "read", tier: "haiku", pageInfo: self.pageInfoText(sel.pageID),
+                                         messages: messages)
+        body["followups"] = false
+        var raw = ""
+        do {
+            for try await event in AIClient.shared.ask(body: body) {
+                if Task.isCancelled { return nil }
+                if case .text(let t) = event { raw += t }
+            }
+        } catch { return nil }
+        guard !Task.isCancelled else { return nil }
+        return AIReading.parse(raw)
     }
 
     /// "Fix": the student's own reading of the selection, sent with the question.
@@ -289,8 +331,14 @@ final class AIController: ObservableObject, AISelectionHandling {
         readingOverride = t.isEmpty ? nil : t
     }
 
+    /// Tray actions in a fixed order (never reordered when the reading lands).
     var rankedActions: (main: [AIQuickAction], rest: [AIQuickAction]) {
-        AIActionRanking.ordered(for: reading, isFullPage: selection?.isFullPage ?? false)
+        AIActionRanking.ordered(isFullPage: selection?.isFullPage ?? false)
+    }
+
+    /// The action to emphasize once the reading is known (highlight only; positions don't change).
+    var recommendedAction: AIQuickAction? {
+        AIActionRanking.recommended(for: reading, isFullPage: selection?.isFullPage ?? false)
     }
 
     /// Requests left today (nil until known).
@@ -430,8 +478,8 @@ final class AIController: ObservableObject, AISelectionHandling {
     func setQuote(_ text: String) {
         let clean = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard clean.count >= 2 else { return }
-        pendingQuote = clean.count > 600 ? String(clean.prefix(600)) + "…" : clean
+        // Always focus the field ("No, fix it" may carry an empty quote): the student replies.
+        if clean.count >= 2 { pendingQuote = clean.count > 600 ? String(clean.prefix(600)) + "…" : clean }
         focusFollowupTick += 1
     }
 
@@ -460,7 +508,7 @@ final class AIController: ObservableObject, AISelectionHandling {
         speaker.stop()
         if case .failed = phase, t.messages.last?.role == .user { t.messages.removeLast() }
         let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let msg = AIMessage(role: .user, text: typed.isEmpty ? AIL.t("Handwritten reply") : typed, mode: "followup")
+        let msg = AIMessage(role: .user, text: typed.isEmpty ? AIL.a("Handwritten reply") : typed, mode: "followup")
         let file = "\(t.id.uuidString)-hand-\(msg.id.uuidString).jpg"
         var map = t.attachments ?? [:]
         map[msg.id.uuidString] = file
@@ -872,7 +920,7 @@ final class AIController: ObservableObject, AISelectionHandling {
         flushTask = nil
         var text = buffer
         if stopReason == "refusal" {
-            let note = AIL.t("I can't help with this one. Try circling a different part of the page, or ask in another way.")
+            let note = AIL.a("I can't help with this one. Try circling a different part of the page, or ask in another way.")
             text = text.isEmpty ? "_\(note)_" : text + "\n\n_\(note)_"
         } else if stopReason == "max_tokens" {
             text += "\n\n…"

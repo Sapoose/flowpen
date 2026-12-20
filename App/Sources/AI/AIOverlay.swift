@@ -10,6 +10,8 @@ struct AIOverlay: View {
     @StateObject private var dictation = AIDictation()
     /// Moves page-anchored AI layers only when the viewport changes (no always-on timers).
     @StateObject private var tracker = AIViewportTracker()
+    /// Docked software keyboard, so the tray / answer input is never covered while typing.
+    @StateObject private var keyboard = AIKeyboardObserver()
     @State private var askText = ""
     /// "Fix": editing what the AI read in the selection.
     @State private var fixingReading = false
@@ -17,6 +19,11 @@ struct AIOverlay: View {
     /// Offline pill: shown briefly when we go offline and whenever an AI action is tried offline.
     @State private var offlineBannerVisible = false
     @State private var offlineHideTask: Task<Void, Never>?
+    /// Last time the tray's layout or emphasis changed: taps landing within `tapSettle` after it are
+    /// ignored, so a finger already on its way can't hit a button that just moved under it.
+    @State private var trayChangedAt = Date.distantPast
+    @State private var traySize: CGSize = .zero
+    private static let tapSettle: TimeInterval = 0.3
     @FocusState private var askFocused: Bool
 
     init(controller: AIController) {
@@ -25,6 +32,10 @@ struct AIOverlay: View {
 
     var body: some View {
         GeometryReader { geo in
+            // Space above a docked keyboard (the whole overlay when there is none, or when the
+            // host already shrank this view for it).
+            let avail = CGSize(width: geo.size.width,
+                               height: geo.size.height - keyboard.overlap(with: geo.frame(in: .global)))
             ZStack(alignment: .topLeading) {
                 Color.clear
                     .frame(width: geo.size.width, height: geo.size.height)
@@ -54,11 +65,11 @@ struct AIOverlay: View {
                 }
 
                 if controller.chipsVisible {
-                    chipPanel(in: geo.size)
+                    chipPanel(in: avail)
                 }
 
                 if controller.answerVisible {
-                    AIAnswerContainer(controller: controller, size: geo.size)
+                    AIAnswerContainer(controller: controller, size: avail)
                 }
 
                 if controller.historyPresented {
@@ -213,17 +224,20 @@ struct AIOverlay: View {
     }
 
     private var modelName: String {
-        AIModelName.display(controller.defaultTier) ?? AIL.t("Auto")
+        AIModelName.display(controller.defaultTier) ?? AIL.a("Auto")
     }
 
     private var quotaExhausted: Bool { controller.quota?.isExhausted == true }
 
     private var chipCard: some View {
         let ranked = controller.rankedActions
+        let recommended = controller.recommendedAction
+        // Emphasis only: the recommended main action takes the fill; positions never change.
+        let lead = recommended.flatMap { ranked.main.contains($0) ? $0 : nil } ?? ranked.main.first
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text("AI").aiStamp()
-                Text(quotaExhausted ? AIL.t("No new questions left today.")
+                Text(quotaExhausted ? AIL.a("No new questions left today.")
                                     : AIActionRanking.headline(for: controller.reading))
                     .font(Theme.Font.footnote)
                     .foregroundStyle(quotaExhausted ? Theme.Colors.warning : Theme.Colors.textSecondary)
@@ -233,7 +247,7 @@ struct AIOverlay: View {
                 AIEyebrow(text: modelName)
                 if let left = controller.remainingQuestions {
                     AIHairline(vertical: true).frame(height: 14)
-                    AIEyebrow(text: AIL.t("\(left) left"))
+                    AIEyebrow(text: AIL.af("%lld left", left))
                         .foregroundStyle(left <= 5 ? Theme.Colors.warning : Theme.Colors.textTertiary)
                         .accessibilityIdentifier("aiTrayQuota")
                 }
@@ -243,9 +257,9 @@ struct AIOverlay: View {
             AIHairline()
             VStack(alignment: .leading, spacing: 12) {
                 readingRow
-                leadActions(ranked.main)
+                leadActions(ranked.main, lead: lead)
                     .disabled(quotaExhausted)
-                    .animation(Theme.Motion.snappy, value: ranked.main)
+                    .animation(Theme.Motion.fade, value: lead)
                 HStack(alignment: .center, spacing: 8) {
                     AIFlowLayout(spacing: 4) {
                         ForEach(Array(ranked.rest.enumerated()), id: \.element) { i, action in
@@ -254,11 +268,13 @@ struct AIOverlay: View {
                                     if i > 0 {
                                         Text("·").font(Theme.Font.footnote).foregroundStyle(Theme.Colors.textTertiary)
                                     }
-                                    Button { controller.run(action) } label: {
+                                    Button { settled { controller.run(action) } } label: {
+                                        // Colour-only emphasis (no weight change → no width change).
                                         Text(action.label)
                                             .font(Theme.Font.callout)
-                                            .foregroundStyle(Theme.Colors.textSecondary)
-                                            .frame(minHeight: 30)
+                                            .foregroundStyle(action == recommended && lead != recommended
+                                                             ? AIStyle.line : Theme.Colors.textSecondary)
+                                            .frame(minHeight: 44)
                                             .contentShape(Rectangle())
                                     }
                                     .buttonStyle(AIChipButtonStyle())
@@ -270,7 +286,7 @@ struct AIOverlay: View {
                     .disabled(quotaExhausted)
                     Spacer(minLength: 4)
                     Toggle(isOn: $controller.tryFirst) {
-                        Text(AIL.t("Don't show the answer right away"))
+                        Text(AIL.a("Don't show the answer right away"))
                             .font(Theme.Font.footnote)
                             .foregroundStyle(Theme.Colors.textSecondary)
                             .multilineTextAlignment(.trailing)
@@ -293,55 +309,119 @@ struct AIOverlay: View {
             .fill(Theme.Colors.surfaceRaised)
             .elevation(.high))
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .background(GeometryReader { g in
+            Color.clear
+                .onAppear { traySize = g.size }
+                .onChange(of: g.size) { size in
+                    if traySize != .zero && size != traySize { trayChanged() }
+                    traySize = size
+                }
+        })
+        .onChange(of: controller.reading) { _ in trayChanged() }
+        .onChange(of: controller.recommendedAction) { _ in trayChanged() }
         .onChange(of: controller.chipsGeneration) { _ in fixingReading = false }
     }
 
+    private func trayChanged() { trayChangedAt = Date() }
+
+    /// Runs a tray tap unless the tray changed in the last `tapSettle` seconds.
+    private func settled(_ action: () -> Void) {
+        guard Date().timeIntervalSince(trayChangedAt) >= Self.tapSettle else { return }
+        action()
+    }
+
     /// "I READ: … · Fix" — what the pre-pass read, so a misreading is caught before answering.
+    /// The row is reserved (two-line skeleton) from the moment the tray opens, so the reading
+    /// landing ~1.5 s later never pushes the actions around; all states share the same height.
     @ViewBuilder
     private var readingRow: some View {
         let text = controller.readingOverride ?? controller.reading.map { AIMathText.readable($0.text) }
         if fixingReading {
-            HStack(spacing: 8) {
-                AIEyebrow(text: AIL.t("It says"))
-                TextField(AIL.t("What does the selection say?"), text: $readingDraft)
+            readingRowFrame {
+                AIEyebrow(text: AIL.a("It says"))
+                TextField(AIL.a("What does the selection say?"), text: $readingDraft)
                     .font(Theme.Font.callout)
                     .textFieldStyle(.plain)
                     .submitLabel(.done)
                     .onSubmit(commitReading)
                     .accessibilityIdentifier("aiReadingField")
-                Button(AIL.t("Done"), action: commitReading)
-                    .font(Theme.Font.chip)
-                    .foregroundStyle(AIStyle.line)
+                Button(action: commitReading) {
+                    Text(AIL.a("Done"))
+                        .font(Theme.Font.chip)
+                        .foregroundStyle(AIStyle.line)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 12)
-            .frame(minHeight: 44)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous).fill(Theme.Colors.surfaceSunken))
         } else if let text {
-            HStack(spacing: 10) {
-                AIEyebrow(text: AIL.t("I read"))
+            readingRowFrame {
+                AIEyebrow(text: AIL.a("I read"))
                 Text(text)
                     .font(Theme.Font.callout)
                     .foregroundStyle(Theme.Colors.textPrimary)
-                    .lineLimit(2)
+                    .lineLimit(2, reservesSpace: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button {
-                    readingDraft = text
-                    fixingReading = true
-                } label: {
-                    Label(AIL.t("Fix"), systemImage: "pencil")
-                        .font(Theme.Font.chip)
-                        .foregroundStyle(Theme.Colors.textSecondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("aiReadingFix")
+                    .transition(.opacity)
+                fixButton(draft: text)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous).fill(Theme.Colors.surfaceSunken))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("aiReadingRow")
-            .transition(.opacity)
+        } else if controller.readingRowReserved {
+            readingRowFrame {
+                AIEyebrow(text: AIL.a("I read"))
+                // Same metrics as the real text (two reserved lines), drawn as two flat bars.
+                Text(" ")
+                    .font(Theme.Font.callout)
+                    .lineLimit(2, reservesSpace: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(alignment: .leading) {
+                        if controller.readingPending {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Capsule().fill(Theme.Colors.rule).frame(height: 7)
+                                Capsule().fill(Theme.Colors.rule).frame(height: 7).frame(maxWidth: 140)
+                            }
+                            .accessibilityHidden(true)
+                        } else {
+                            // The pre-pass failed: keep the row, invite a manual reading.
+                            Text(AIL.a("What does the selection say?"))
+                                .font(Theme.Font.callout)
+                                .foregroundStyle(Theme.Colors.textTertiary)
+                                .lineLimit(2)
+                        }
+                    }
+                fixButton(draft: "")
+            }
+            .accessibilityIdentifier("aiReadingPending")
         }
+    }
+
+    /// Shared frame for every reading-row state (same padding and height).
+    private func readingRowFrame<C: View>(@ViewBuilder _ content: () -> C) -> some View {
+        HStack(spacing: 10) { content() }
+            .padding(.leading, 12)
+            .padding(.trailing, 4)
+            .padding(.vertical, 4)
+            .frame(minHeight: 52)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous).fill(Theme.Colors.surfaceSunken))
+    }
+
+    private func fixButton(draft: String) -> some View {
+        Button {
+            settled {
+                readingDraft = draft
+                fixingReading = true
+            }
+        } label: {
+            Label(AIL.a("Fix"), systemImage: "pencil")
+                .font(Theme.Font.chip)
+                .foregroundStyle(Theme.Colors.textSecondary)
+                .padding(.horizontal, 8)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("aiReadingFix")
     }
 
     private func commitReading() {
@@ -353,11 +433,12 @@ struct AIOverlay: View {
         AIStaggeredChip(index: i, generation: controller.chipsGeneration, content: content)
     }
 
-    private func leadButton(_ action: AIQuickAction, index: Int, stretch: Bool = false) -> some View {
-        let primary = index == 0
+    private func leadButton(_ action: AIQuickAction, index: Int, lead: AIQuickAction?,
+                            stretch: Bool = false) -> some View {
+        let primary = action == lead
         return stagger(index) {
             Button {
-                controller.run(action)
+                settled { controller.run(action) }
             } label: {
                 AITrayButtonLabel(title: action.label, symbol: action.symbol,
                                   tier: primary ? .primary : .secondary, stretch: stretch)
@@ -367,18 +448,18 @@ struct AIOverlay: View {
         }
     }
 
-    /// Three context-ranked main actions (first = default) on one row when it fits.
-    private func leadActions(_ main: [AIQuickAction]) -> some View {
+    /// Three main actions in a fixed order on one row when it fits; `lead` gets the fill.
+    private func leadActions(_ main: [AIQuickAction], lead: AIQuickAction?) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
-                ForEach(Array(main.enumerated()), id: \.element) { i, a in leadButton(a, index: i) }
+                ForEach(Array(main.enumerated()), id: \.element) { i, a in leadButton(a, index: i, lead: lead) }
             }
             .fixedSize()
             VStack(alignment: .leading, spacing: 8) {
-                if let first = main.first { leadButton(first, index: 0, stretch: true) }
+                if let first = main.first { leadButton(first, index: 0, lead: lead, stretch: true) }
                 HStack(spacing: 8) {
                     ForEach(Array(main.dropFirst().enumerated()), id: \.element) { i, a in
-                        leadButton(a, index: i + 1, stretch: true)
+                        leadButton(a, index: i + 1, lead: lead, stretch: true)
                     }
                 }
             }
@@ -387,13 +468,15 @@ struct AIOverlay: View {
 
     private var askField: some View {
         HStack(spacing: 4) {
-            TextField(AIL.t("Ask about this…"), text: $askText)
+            TextField(AIL.a("Ask about this…"), text: $askText)
                 .font(Theme.Font.callout)
                 .textFieldStyle(.plain)
                 .focused($askFocused)
                 .submitLabel(.send)
                 .onSubmit(sendAsk)
                 .padding(.leading, 14)
+                // The whole 46 pt box is the field (not just the ~20 pt text line).
+                .frame(maxHeight: .infinity)
                 .accessibilityIdentifier("aiAskField")
             AIMicButton(dictation: dictation, identifier: "aiAskMic") { askText = $0 }
             AISendButton(enabled: !askText.trimmingCharacters(in: .whitespaces).isEmpty,
@@ -403,7 +486,8 @@ struct AIOverlay: View {
         .frame(maxWidth: .infinity)
         .frame(height: 46)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous)
-            .fill(Theme.Colors.bg))
+            .fill(Theme.Colors.bg)
+            .onTapGesture { askFocused = true })
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous)
             .strokeBorder(Theme.Colors.rule, lineWidth: AIStyle.hairline))
     }
@@ -484,6 +568,9 @@ struct AISelectionOutline: View {
                 }
             }
         }
+        // The outline is pinned to the page: it follows the viewport tracker frame by frame and
+        // never springs along with tray/answer animations (no sideways slide while they run).
+        .transaction { $0.animation = nil }
         .onAppear {
             guard selection.isFullPage else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { scanDone = true }
@@ -589,6 +676,46 @@ struct AISelectionOutline: View {
             .overlay(alignment: .topLeading) { stamp.offset(x: 8, y: -9) }
             .frame(width: rect.width, height: rect.height)
             .offset(x: rect.minX, y: rect.minY)
+    }
+}
+
+/// Tracks the docked software keyboard (window coordinates = SwiftUI `.global`).
+@MainActor
+final class AIKeyboardObserver: ObservableObject {
+    @Published private(set) var frame: CGRect = .null
+    private var tokens: [NSObjectProtocol] = []
+
+    init() {
+        let nc = NotificationCenter.default
+        tokens.append(nc.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification,
+                                     object: nil, queue: .main) { [weak self] note in
+            let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+            MainActor.assumeIsolated { self?.update(end ?? .null) }
+        })
+        tokens.append(nc.addObserver(forName: UIResponder.keyboardWillHideNotification,
+                                     object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.update(.null) }
+        })
+    }
+
+    deinit { tokens.forEach { NotificationCenter.default.removeObserver($0) } }
+
+    private func update(_ screenRect: CGRect) {
+        var r = screenRect
+        if !r.isNull, let window = UIApplication.shared.connectedScenes
+            .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first {
+            r = window.convert(r, from: window.screen.coordinateSpace)
+        }
+        guard r != frame else { return }
+        withAnimation(.easeOut(duration: 0.25)) { frame = r }
+    }
+
+    /// How much of `area` (global coordinates) a keyboard docked at its bottom covers. 0 for a
+    /// hidden, floating or hardware-keyboard bar that doesn't reach the bottom edge.
+    func overlap(with area: CGRect) -> CGFloat {
+        guard !frame.isNull, frame.height > 0, frame.maxY >= area.maxY - 1, frame.minY < area.maxY else { return 0 }
+        let h = area.maxY - frame.minY
+        return h < area.height * 0.7 ? h : 0
     }
 }
 

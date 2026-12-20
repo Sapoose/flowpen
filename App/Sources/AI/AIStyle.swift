@@ -86,7 +86,7 @@ struct AISendButton: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .accessibilityLabel(AIL.t("Send"))
+        .accessibilityLabel(AIL.a("Send"))
         .accessibilityIdentifier(identifier)
     }
 }
@@ -175,13 +175,22 @@ struct AITrayButtonLabel: View {
             Image(systemName: symbol)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(primary ? Theme.Colors.onAi : AIStyle.line)
+            // Width is always measured at the primary weight, so moving the emphasis between
+            // buttons never changes their size or position.
             Text(title)
-                .font(.system(size: 15, weight: primary ? .semibold : .medium))
-                .foregroundStyle(primary ? Theme.Colors.onAi : Theme.Colors.textPrimary)
+                .font(.system(size: 15, weight: .semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
+                .hidden()
+                .overlay {
+                    Text(title)
+                        .font(.system(size: 15, weight: primary ? .semibold : .medium))
+                        .foregroundStyle(primary ? Theme.Colors.onAi : Theme.Colors.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
         }
-        .padding(.horizontal, primary ? 16 : 14)
+        .padding(.horizontal, 16)
         .frame(height: 44)
         .frame(maxWidth: stretch ? .infinity : nil)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)

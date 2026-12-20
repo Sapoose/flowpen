@@ -101,7 +101,10 @@ struct EditorView: View {
                 editor.rootOriginInWindow = geo.frame(in: .global).origin
             }
         }
-        .background(Theme.Colors.canvas.ignoresSafeArea())
+        .background(EditorStyle.canvas.ignoresSafeArea())
+        // Writing near the top / bottom edge must not trigger Control Center, the Home gesture
+        // or Siri by accident: the system gesture then needs a second swipe.
+        .defersSystemGestures(on: .vertical)
         .onChange(of: settings.toolbarDockRaw) { editor.applyTopInset() }
         .onChange(of: settings.editorChromeStyleRaw) { updateTopInset() }
         .onChange(of: prefs.pageToneRaw) { editor.applyPageTone() }
@@ -328,7 +331,7 @@ struct EditorView: View {
                     .accessibilityAddTraits(.isButton)
                 }
                 Spacer(minLength: 0)
-                actionButtons(compact: layout.compact)
+                actionButtons(compact: layout.compact, landscape: size.width > size.height)
             }
             .padding(.horizontal, EditorChrome.margin)
             .frame(height: rowH)
@@ -366,7 +369,7 @@ struct EditorView: View {
                     .accessibilityAddTraits(.isButton)
             }
             Spacer(minLength: 0)
-            actionButtons(compact: layout.compact)
+            actionButtons(compact: layout.compact, landscape: size.width > size.height)
                 .padding(2)
                 .frame(height: EditorChrome.rowHeight(false))
                 .editorBarChrome(radius: Theme.Radius.toolbar)
@@ -393,7 +396,7 @@ struct EditorView: View {
         .accessibilityLabel(Text("Back", tableName: "Editor"))
     }
 
-    private func actionButtons(compact: Bool) -> some View {
+    private func actionButtons(compact: Bool, landscape: Bool) -> some View {
         HStack(spacing: 0) {
             if !compact {
                 BarIconButton(symbol: "square.grid.2x2", id: "thumbnailsButton",
@@ -417,12 +420,12 @@ struct EditorView: View {
                 endEditing()
                 withAnimation(Theme.Motion.smooth) { editor.pocketOpen.toggle() }
             }
-            moreMenu(compact: compact)
+            moreMenu(compact: compact, landscape: landscape)
         }
         .fixedSize()
     }
 
-    private func moreMenu(compact: Bool) -> some View {
+    private func moreMenu(compact: Bool, landscape: Bool) -> some View {
         Menu {
             if compact {
                 Button { toggle(.thumbnails) } label: {
@@ -471,10 +474,14 @@ struct EditorView: View {
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("chromeStylePicker")
-                Toggle(isOn: $prefs.showsThumbnailStrip) {
-                    Label { Text("Thumbnail strip (landscape)", tableName: "Editor") } icon: { Image(systemName: "sidebar.left") }
+                // The strip only exists in landscape, so its switch is only offered there
+                // (a checked item in portrait looked like a broken setting).
+                if landscape {
+                    Toggle(isOn: $prefs.showsThumbnailStrip) {
+                        Label { Text("Thumbnail strip", tableName: "Editor") } icon: { Image(systemName: "sidebar.left") }
+                    }
+                    .accessibilityIdentifier("thumbStripToggle")
                 }
-                .accessibilityIdentifier("thumbStripToggle")
             }
 
             Toggle(isOn: $settings.useClassicInk) {
@@ -499,6 +506,11 @@ struct EditorView: View {
                 .frame(width: Theme.Size.hitTarget, height: Theme.Size.hitTarget)
                 .contentShape(Rectangle())
         }
+        // Menu items use the primary text colour (the app tint is a muted stone in dark mode,
+        // which made the item icons look faint).
+        .tint(Theme.Colors.textPrimary)
+        // The menu covers the toast's area: hide the toast as the menu opens.
+        .simultaneousGesture(TapGesture().onEnded { editor.dismissToast() })
         .accessibilityIdentifier("moreMenu")
         .accessibilityLabel(Text("More", tableName: "Editor"))
     }

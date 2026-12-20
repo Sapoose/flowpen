@@ -214,13 +214,18 @@ struct EditorToolbar: View {
                 let p = tools.presets[i]
                 let active = tools.isPresetActive(i)
                 ZStack {
+                    // Every inkwell carries a subtle ring so dark inks stay visible on a dark
+                    // bar (and white / pale inks on a light one).
                     if p.isHighlighter {
                         RoundedRectangle(cornerRadius: 3, style: .continuous)
                             .fill(Color(uiColor: p.color))
+                            .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .strokeBorder(Theme.Colors.ruleStrong.opacity(0.35), lineWidth: 1))
                             .frame(width: 20, height: 12)
                     } else {
                         Circle()
                             .fill(Color(uiColor: p.color))
+                            .overlay(Circle().strokeBorder(Theme.Colors.ruleStrong.opacity(0.35), lineWidth: 1))
                             .frame(width: 10 + CGFloat(p.widthIndex) * 2.5, height: 10 + CGFloat(p.widthIndex) * 2.5)
                     }
                     Circle()

@@ -63,7 +63,7 @@ struct AIDrawPad: View {
             if let context, !context.isEmpty {
                 // Which step the student is answering.
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    AIEyebrow(text: AIL.t("Your step"))
+                    AIEyebrow(text: AIL.a("Your step"))
                     Text(context)
                         .font(Theme.Font.callout)
                         .foregroundStyle(Theme.Colors.textPrimary)
@@ -77,14 +77,14 @@ struct AIDrawPad: View {
                 AIHairline()
             }
             HStack(spacing: 8) {
-                Text(context == nil ? AIL.t("Write or draw your reply") : AIL.t("Write it yourself"))
+                Text(context == nil ? AIL.a("Write or draw your reply") : AIL.a("Write it yourself"))
                     .font(Theme.Font.footnote)
                     .foregroundStyle(Theme.Colors.textSecondary)
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                padButton(AIL.t("Undo"), symbol: "arrow.uturn.backward", id: "aiDrawUndo") { undoTick += 1 }
+                padButton(AIL.a("Undo"), symbol: "arrow.uturn.backward", id: "aiDrawUndo") { undoTick += 1 }
                     .disabled(drawing.strokes.isEmpty)
-                padButton(AIL.t("Clear"), symbol: "trash", id: "aiDrawClear") { clearTick += 1 }
+                padButton(AIL.a("Clear"), symbol: "trash", id: "aiDrawClear") { clearTick += 1 }
                     .disabled(drawing.strokes.isEmpty)
             }
             .padding(.horizontal, 12)
@@ -100,13 +100,13 @@ struct AIDrawPad: View {
             AIHairline()
             HStack(spacing: 10) {
                 Button(action: onCancel) {
-                    AIOutlinedButtonLabel(title: AIL.t("Cancel"), symbol: nil)
+                    AIOutlinedButtonLabel(title: AIL.a("Cancel"), symbol: nil)
                 }
                 .buttonStyle(AIChipButtonStyle())
                 .accessibilityIdentifier("aiDrawCancel")
                 Spacer()
                 Button(action: send) {
-                    Label(context == nil ? AIL.t("Send drawing") : AIL.t("Send and check"), systemImage: "arrow.up")
+                    Label(context == nil ? AIL.a("Send drawing") : AIL.a("Send and check"), systemImage: "arrow.up")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Theme.Colors.onAi)
                         .padding(.horizontal, 14)

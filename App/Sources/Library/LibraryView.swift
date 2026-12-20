@@ -29,6 +29,10 @@ struct LibraryView: View {
     @State var columnVisibility: NavigationSplitViewVisibility = .all
     @AppStorage("librarySidebarOpen") var sidebarOpen = true
     @State var isCompact = false
+    /// Status-bar inset of the whole split view. The detail column lays its header out against this
+    /// instead of its own (navigation-controller) safe area, which briefly grows by the hidden nav
+    /// bar's height while the editor's full-screen cover dismisses.
+    @State var topInset: CGFloat = 0
     @State var appeared = false
 
     // Search
@@ -170,8 +174,10 @@ struct LibraryView: View {
             .navigationSplitViewStyle(.balanced)
             .onAppear {
                 isCompact = compact
+                topInset = geo.safeAreaInsets.top
                 columnVisibility = (sidebarOpen && !compact) ? .all : .detailOnly
             }
+            .onChange(of: geo.safeAreaInsets.top) { _, new in topInset = new }
             .onChange(of: compact) { _, new in
                 isCompact = new
                 withAnimation(Theme.Motion.smooth) {
@@ -228,7 +234,6 @@ struct LibraryView: View {
             }, onCancel: { showPhotos = false })
         }
         .overlay(alignment: .top) { topOverlays }
-        .overlay(alignment: .bottom) { bottomOverlays }
         .animation(Theme.Motion.smooth, value: banner?.id)
         .animation(Theme.Motion.smooth, value: selecting)
         .animation(Theme.Motion.smooth, value: incoming)
@@ -272,8 +277,10 @@ struct LibraryView: View {
         .accessibilityIdentifier(exportingTitle != nil ? "exportProgress" : "importProgress")
     }
 
+    /// Incoming-PDF picker and select-mode bar. Attached to the detail column (LibraryView+Detail),
+    /// not the whole split view, so they never cover the sidebar's "Recently Deleted" row.
     @ViewBuilder
-    private var bottomOverlays: some View {
+    var bottomOverlays: some View {
         VStack(spacing: 10) {
             if let incoming {
                 IncomingPicker(

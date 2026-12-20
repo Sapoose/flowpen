@@ -20,6 +20,12 @@ enum AIL {
         return code == "en" ? key : String(localized: String.LocalizationValue(key), table: "AI")
     }
 
+    /// Interpolated AI strings in the answer language. `format` is the catalog key
+    /// (e.g. "%lld left"); arguments are formatted with the answer-language locale.
+    static func af(_ format: String, _ args: CVarArg...) -> String {
+        String(format: a(format), locale: Locale(identifier: answerLanguage), arguments: args)
+    }
+
     /// "tr" or "en": the user's "Answer language" choice, or (auto) the app's current UI language,
     /// which follows the per-app language setting. Used for the API `lang`, TTS and dictation.
     static var answerLanguage: String {

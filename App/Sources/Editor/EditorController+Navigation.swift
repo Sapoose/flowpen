@@ -64,6 +64,13 @@ extension EditorController {
         }
     }
 
+    /// Hides the toast at once (a menu or panel is opening over its area).
+    func dismissToast() {
+        toastTask?.cancel()
+        toastTask = nil
+        if toast != nil { toast = nil }
+    }
+
     func undoFromToast() {
         toast = nil
         undo()
@@ -123,8 +130,8 @@ extension EditorController {
               let idx = indexByID[id] else { return nil }
         let r = pdfView.convert(near.bounds(for: .cropBox), from: near)
         guard p.x >= r.minX, p.x <= r.maxX else { return nil }
-        if p.y > r.maxY { return (idx, CGPoint(x: r.midX, y: r.maxY + 5)) }
-        if p.y < r.minY, idx > 0 { return (idx - 1, CGPoint(x: r.midX, y: r.minY - 5)) }
+        if p.y > r.maxY { return (idx, CGPoint(x: r.midX, y: r.maxY + Self.pageGap)) }
+        if p.y < r.minY, idx > 0 { return (idx - 1, CGPoint(x: r.midX, y: r.minY - Self.pageGap)) }
         return nil
     }
 
@@ -172,7 +179,18 @@ extension EditorController {
         EditorPrefs.shared.lastTemplate = template
         replacePages((index + 1)..<(index + 1), with: [ref])
         persistMeta()
-        DispatchQueue.main.async { [weak self] in self?.goToPage(index + 1) }
+        DispatchQueue.main.async { [weak self] in self?.revealInsertedPage(at: index + 1) }
+    }
+
+    /// Shows a freshly inserted page at fit-to-width (not at the previous page's zoom / offset)
+    /// and confirms it with a short "Page N added" cue.
+    func revealInsertedPage(at index: Int) {
+        guard index >= 0, index < pages.count else { return }
+        fitToWidth()
+        pdfView.layoutDocumentView()
+        goToPage(index)
+        showToast(.pageAdded(index + 1))
+        DispatchQueue.main.async { [weak self] in self?.ensureVisibleOverlays() }
     }
 
     // MARK: Bookmarks
@@ -210,18 +228,7 @@ extension EditorController {
         guard PageToneState.shared.tone != tone else { return }
         PageToneState.shared.tone = tone
         for o in overlays.values { o.inkView?.darkPage = tone == .dark }
-        guard let doc = pdfView.document else { return }
-        let scale = pdfView.scaleFactor
-        let wasAuto = pdfView.autoScales
-        let offset = scrollView?.contentOffset
-        pdfView.document = nil
-        pdfView.document = doc
-        if !wasAuto { pdfView.autoScales = false; pdfView.scaleFactor = scale }
-        pdfView.layoutDocumentView()
-        if let offset {
-            scrollView?.setContentOffset(offset, animated: false)
-            DispatchQueue.main.async { [weak self] in self?.scrollView?.setContentOffset(offset, animated: false) }
-        }
+        reattachDocument()
     }
 
     // MARK: Scrubber

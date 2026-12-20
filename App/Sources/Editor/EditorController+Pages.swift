@@ -21,7 +21,7 @@ extension EditorController {
         meta.pageStyles = styles.isEmpty ? meta.pageStyles : styles
         replacePages((idx + 1)..<(idx + 1), with: [ref])
         persistMeta()
-        DispatchQueue.main.async { [weak self] in self?.goToPage(idx + 1) }
+        DispatchQueue.main.async { [weak self] in self?.revealInsertedPage(at: idx + 1) }
     }
 
     func insertBlankPageAfterCurrent() {

@@ -247,7 +247,7 @@ struct AIMicButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(dictation.isRecording ? AIL.t("Stop dictation") : AIL.t("Dictate"))
+        .accessibilityLabel(dictation.isRecording ? AIL.a("Stop dictation") : AIL.a("Dictate"))
         .accessibilityIdentifier(identifier)
     }
 }

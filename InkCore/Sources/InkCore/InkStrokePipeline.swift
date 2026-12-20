@@ -21,6 +21,9 @@ public struct InkLiveFrame: Equatable {
     public var bodyLeftCount: Int
     public var tail: [InkVec]
     public var tipRadius: Double
+    /// Round caps on the tail (pens). False for the highlighter: its saved stroke has flat caps, so
+    /// the live tail is drawn with butt caps (round joins) to match.
+    public var roundTip: Bool = true
 }
 
 public final class InkStrokePipeline {
@@ -33,8 +36,8 @@ public final class InkStrokePipeline {
     private var filter: InkSmoothingFilter
     private var dynamics: InkPenDynamics
     private let builder: InkLiveStrokeBuilder
-    /// Live options: no tapers (the end taper depends on the total length and would reshape
-    /// already-drawn ink); the end taper is added once, on commit.
+    /// Live options = saved options (`InkStrokeOptions.forStroke`): no tapers, no end-noise skip,
+    /// so the committed stroke renders like the last live frame.
     private let liveOptions: InkStrokeOptions
 
     // Frozen body (append-only, Google Ink "stable" portion / tldraw anchor): outline left/right
@@ -63,9 +66,7 @@ public final class InkStrokePipeline {
         dynamics = InkPenDynamics(tool: tool)
         dynamics.scale = self.scale
         dynamics.thinning = InkStrokeOptions.forTool(tool, width: width).thinning
-        var o = InkStrokeOptions.forTool(tool, width: width)
-        o.start.taper = .none
-        o.end.taper = .none
+        let o = InkStrokeOptions.forStroke(tool, width: width)
         liveOptions = o
         builder = InkLiveStrokeBuilder(options: o)
     }
@@ -107,16 +108,18 @@ public final class InkStrokePipeline {
     /// Stable live frame: frozen body + round tip on the provisional (streamlined) newest point.
     public func liveFrame() -> InkLiveFrame {
         guard let tipPoint = builder.provisionalPoint() else {
-            return InkLiveFrame(body: [], bodyLeftCount: 0, tail: [], tipRadius: 0)
+            return InkLiveFrame(body: [], bodyLeftCount: 0, tail: [], tipRadius: 0, roundTip: tool != .highlighter)
         }
         // Final stroke points, minus the newest one (its outline still depends on what follows).
         var final = builder.finalStrokePoints
         if !final.isEmpty { final.removeLast() }
         guard final.count >= 2 else {
-            let pts = (builder.finalStrokePoints.map(\.point) + [tipPoint.point])
-            var tail: [InkVec] = []
-            for p in pts where tail.last != p { tail.append(p) }
-            return InkLiveFrame(body: [], bodyLeftCount: 0, tail: tail, tipRadius: Swift.max(radius(tipPoint.pressure), 0.25))
+            // Touchdown (≤ 3 samples): draw exactly what the saved stroke would be (same function,
+            // same per-point pressures), so the start does not change at pen-up. The tail is just
+            // the tip point, at the saved end radius (inside the saved end cap).
+            let body = PerfectFreehand.stroke(builder.inputs, options: commitOptions(length: 0))
+            return InkLiveFrame(body: body, bodyLeftCount: 0, tail: [tipPoint.point],
+                                tipRadius: Swift.max(radius(tipPoint.pressure), 0.05), roundTip: tool != .highlighter)
         }
         final[0].vector = final[1].vector
         var params = PerfectFreehand.OutlineParams(points: final, options: liveOptions)
@@ -156,18 +159,18 @@ public final class InkStrokePipeline {
         if let next = builder.finalStrokePoints.last, next.point != tail.last { tail.append(next.point) }
         if tipPoint.point != tail.last { tail.append(tipPoint.point) }
         let joinRadius = state.radius > 0 ? state.radius : radius(final[final.count - 1].pressure)
-        return InkLiveFrame(body: body, bodyLeftCount: left.count, tail: tail, tipRadius: Swift.max(joinRadius, 0.25))
+        return InkLiveFrame(body: body, bodyLeftCount: left.count, tail: tail, tipRadius: Swift.max(joinRadius, 0.05), roundTip: tool != .highlighter)
     }
 
-    /// Commit options: the live options plus the end taper chosen from the final length.
-    public func commitOptions(length: Double) -> InkStrokeOptions {
+    /// Saved-stroke options (== `InkStroke.strokeOptions()`); identical to the live options.
+    public func commitOptions(length: Double = 0) -> InkStrokeOptions {
         var o = InkStrokeOptions.forStroke(tool, width: width, length: length)
-        o.last = true
+        o.last = InkStroke.outlineUsesLast
         return o
     }
 
-    /// Pen-up: the committed stroke is the live input sequence (no extra snap / glide), so the
-    /// only change at pen-up is the end taper.
+    /// Pen-up: the committed stroke is the live input sequence (no extra snap / glide, no taper),
+    /// so nothing changes at pen-up.
     public func finish() -> InkStroke {
         InkStroke(tool: tool, color: color, width: width, points: builder.inputs)
     }

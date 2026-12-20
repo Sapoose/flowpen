@@ -58,9 +58,10 @@ struct NewNotebookPopover: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                field
+                field.id(Self.topID)
                 section("Paper") { paperGrid }
                 HStack(spacing: 10) {
                     Menu {
@@ -110,15 +111,30 @@ struct NewNotebookPopover: View {
             }
             .padding(18)
         }
+        // Always open on the Name field, never mid-way down the form.
+        .defaultScrollAnchor(.top)
         .frame(width: 380)
         .frame(minHeight: 420, idealHeight: 640, maxHeight: 700)
-        .background(Theme.Colors.bg)
+        // Elevated surface (not the library `bg`) so the popover reads as a card above the covers;
+        // the 1 pt rule gives it a crisp edge in both modes (DESIGN.md: solid surface + rule, no material).
+        .presentationBackground(Theme.Colors.surfaceRaised)
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.Radius.popover, style: .continuous)
+                .strokeBorder(Theme.Colors.rule, lineWidth: Theme.Line.rule)
+                .allowsHitTesting(false)
+        }
         .onAppear {
             name = suggestedName
             subject = initialSubject
             if let s = initialSubject, let c = subjectColor(s) { color = c }
+            proxy.scrollTo(Self.topID, anchor: .top)
+            // The popover settles its height after the first layout pass; pin to the top again then.
+            DispatchQueue.main.async { proxy.scrollTo(Self.topID, anchor: .top) }
+        }
         }
     }
+
+    private static let topID = "newNotebookTop"
 
     // MARK: Pieces
 

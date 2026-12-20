@@ -611,6 +611,16 @@
         }
       }
     },
+    "Page %lld added": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sayfa %lld eklendi"
+          }
+        }
+      }
+    },
     "Page %lld of %lld": {
       "localizations": {
         "tr": {
@@ -937,6 +947,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bu alandaki çizimler silinecek."
+          }
+        }
+      }
+    },
+    "Thumbnail strip": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Küçük resim şeridi"
           }
         }
       }

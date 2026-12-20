@@ -46,6 +46,8 @@ enum EditorSidePanel: String {
 /// Short bottom toast after destructive actions / gesture undo.
 enum EditorToast: Equatable {
     case erased, spaceRemoved, undone, redone, savedToPocket, cantUndo
+    /// "Page N added" (1-based page number).
+    case pageAdded(Int)
     var undoable: Bool { self == .erased || self == .spaceRemoved }
 }
 
@@ -147,7 +149,10 @@ final class EditorController: NSObject, ObservableObject {
     @Published var activeSpace: ActiveSpace?
     /// Pocket drawer (trailing); opening it closes the side panels and vice versa.
     @Published var pocketOpen = false {
-        didSet { if pocketOpen, activeSidePanel != nil { activeSidePanel = nil } }
+        didSet {
+            if pocketOpen, activeSidePanel != nil { activeSidePanel = nil }
+            if pocketOpen { dismissToast() }
+        }
     }
     var toastTask: Task<Void, Never>?
     weak var longPressRecognizer: UIGestureRecognizer?
@@ -159,6 +164,7 @@ final class EditorController: NSObject, ObservableObject {
         didSet {
             guard activeSidePanel != oldValue else { return }
             if activeSidePanel != nil, pocketOpen { pocketOpen = false }
+            if activeSidePanel != nil { dismissToast() }   // never leave a toast over a panel
             // Search highlights stay while the stepper ("5 / 17") is visible; its ✕ ends the search.
             let wantHistory = activeSidePanel == .aiHistory
             if let ai, ai.historyPresented != wantHistory { ai.historyPresented = wantHistory }
@@ -213,6 +219,11 @@ final class EditorController: NSObject, ObservableObject {
     var observers: [NSObjectProtocol] = []
     var cancellables = Set<AnyCancellable>()
     private var lastAppliedSideMargin: CGFloat = -1
+    /// Container width and fit-to-width scale at the last layout (re-fit when the width changes,
+    /// e.g. a side panel opens or the iPad rotates).
+    private var lastLayoutWidth: CGFloat = 0
+    private var lastFitScale: CGFloat = 0
+    private var refitScheduled = false
     /// Inserted spaces (InsertedSpace.id) whose corner label hasn't been shown yet.
     var freshSpaceIDs: Set<UUID> = []
     /// Long-press "Remove space" on a space that contains ink → confirm first.
@@ -224,6 +235,9 @@ final class EditorController: NSObject, ObservableObject {
     /// Height of the floating top chrome (bubbles, plus a top-docked toolbar row when it can't sit
     /// between them), measured by EditorView.
     var topChromeInset: CGFloat = 124
+
+    /// Top/bottom page break margin (document points; PDFKit scales it with the zoom).
+    static let pageGap: CGFloat = 5
 
     init(notebook: Notebook) {
         let store = LibraryStore.shared
@@ -270,9 +284,11 @@ final class EditorController: NSObject, ObservableObject {
         // tagged-text elements make that very slow (and fragile) on CI simulators.
         // Making the view itself a leaf element keeps its "pdfView" identifier for tests.
         if TestMode.isUITest { v.isAccessibilityElement = true }
-        v.pageShadowsEnabled = true
-        v.pageBreakMargins = UIEdgeInsets(top: 5, left: 32, bottom: 5, right: 32)
-        v.backgroundColor = UIColor(Theme.Colors.canvas)
+        // Pages are outlined by their overlay (1 pt edge at constant on-screen width), so no
+        // drop shadow: the gap between pages stays a light, flat band at any zoom.
+        v.pageShadowsEnabled = false
+        v.pageBreakMargins = UIEdgeInsets(top: Self.pageGap, left: 32, bottom: Self.pageGap, right: 32)
+        v.backgroundColor = UIColor(EditorStyle.canvas)
         v.isInMarkupMode = true                   // overlays (PencilKit) get Pencil touches
         v.accessibilityIdentifier = "pdfView"
 
@@ -356,18 +372,30 @@ final class EditorController: NSObject, ObservableObject {
         guard w > 0 else { return }
         // Pages fill the width with comfortable margins (portrait first); cap page width at 900.
         let side = max(28, (w - 900) / 2)
-        if abs(lastAppliedSideMargin - side) > 0.5 {
+        let marginChanged = abs(lastAppliedSideMargin - side) > 0.5
+        let widthChanged = lastLayoutWidth > 0 && abs(lastLayoutWidth - w) > 0.5
+        lastLayoutWidth = w
+        if marginChanged {
             lastAppliedSideMargin = side
-            pdfView.pageBreakMargins = UIEdgeInsets(top: 5, left: side, bottom: 5, right: side)
+            pdfView.pageBreakMargins = UIEdgeInsets(top: Self.pageGap, left: side, bottom: Self.pageGap, right: side)
             pdfView.layoutDocumentView()
-            // Re-run size-to-fit so the new margins are respected (otherwise the first page
-            // keeps the pre-margin scale and looks zoomed in / off-centre).
-            // Deferred so we never re-enter layout from inside layoutSubviews.
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.pdfView.autoScales = false
-                self.pdfView.autoScales = true
-                self.updateScaleLimits()
+        }
+        if marginChanged || widthChanged {
+            // Re-fit for the new width (a side panel opened/closed, rotation, split view). A page
+            // at fit stays at fit; a zoomed page keeps its zoom relative to fit. Deferred so we
+            // never re-enter layout from inside layoutSubviews; it runs once per width change
+            // (re-fitting doesn't change the container width, so there is no layout loop).
+            let oldFit = lastFitScale
+            let oldScale = pdfView.scaleFactor
+            let wasAtFit = pdfView.autoScales || oldFit <= 0 || abs(oldScale / oldFit - 1) < 0.03
+            let anchor = didRestoreInitialPage && !wasAtFit ? pdfView.currentDestination : nil
+            if !refitScheduled {
+                refitScheduled = true
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.refitScheduled = false
+                    self.refit(atFit: wasAtFit, relativeZoom: oldFit > 0 ? oldScale / oldFit : 1, anchor: anchor)
+                }
             }
         }
         updateScaleLimits()
@@ -379,9 +407,28 @@ final class EditorController: NSObject, ObservableObject {
         }
     }
 
+    /// Re-applies fit-to-width (or the same zoom relative to fit) after the width changed and
+    /// brings the previously shown spot back into view.
+    private func refit(atFit: Bool, relativeZoom: CGFloat, anchor: PDFDestination?) {
+        if atFit {
+            pdfView.autoScales = false
+            pdfView.autoScales = true
+        } else {
+            let fit = pdfView.scaleFactorForSizeToFit
+            if fit > 0 {
+                pdfView.autoScales = false
+                pdfView.scaleFactor = max(fit * 0.75, min(fit * 4, fit * relativeZoom))
+            }
+        }
+        updateScaleLimits()
+        if let anchor, anchor.page != nil { pdfView.go(to: anchor) }
+        updateZoomState()
+    }
+
     private func updateScaleLimits() {
         let fit = pdfView.scaleFactorForSizeToFit
         guard fit > 0 else { return }
+        lastFitScale = fit
         pdfView.minScaleFactor = fit * 0.75
         pdfView.maxScaleFactor = fit * 4
     }
@@ -562,17 +609,16 @@ final class EditorController: NSObject, ObservableObject {
         for i in range where keptIDs.contains(meta.pages[i].id) && !recreate.contains(meta.pages[i].id) {
             reused[meta.pages[i].id] = pages[i]
         }
-        for i in range.reversed() { doc.removePage(at: i) }
-        var newPages: [PDFPage] = []
-        for (offset, ref) in newRefs.enumerated() {
-            let p = reused[ref.id] ?? makePage(for: ref)
-            doc.insert(p, at: range.lowerBound + offset)
-            newPages.append(p)
-        }
+        let newPages = newRefs.map { reused[$0.id] ?? makePage(for: $0) }
+        // Model + id maps first: PDFKit asks for a new page's overlay synchronously during
+        // `insert` / layout and never asks again, so the page must already resolve to its id
+        // (otherwise it gets no ink view and no input until the notebook is reopened).
         pages.replaceSubrange(range, with: newPages)
         meta.pages.replaceSubrange(range, with: newRefs)
         refreshIDMaps()
         pageCount = pages.count
+        for i in range.reversed() { doc.removePage(at: i) }
+        for (offset, p) in newPages.enumerated() { doc.insert(p, at: range.lowerBound + offset) }
         documentGeneration += 1
         updateUndoState()
         pdfView.layoutDocumentView()
@@ -581,6 +627,36 @@ final class EditorController: NSObject, ObservableObject {
             DispatchQueue.main.async { [weak self] in self?.scrollView?.setContentOffset(off, animated: false) }
         }
         pageDidChange()
+        DispatchQueue.main.async { [weak self] in self?.ensureVisibleOverlays() }
+    }
+
+    /// Safety net: every page PDFKit shows must carry our overlay (ink + input). If one doesn't
+    /// (PDFKit skipped or lost the overlay request), re-attach the document once so PDFKit asks
+    /// again; zoom and scroll position are kept.
+    func ensureVisibleOverlays() {
+        let missing = pdfView.visiblePages.contains { page in
+            guard let id = pageID(for: page) else { return false }
+            return overlays[id]?.superview == nil
+        }
+        guard missing else { return }
+        reattachDocument()
+    }
+
+    /// Detaches and re-attaches the live document (fresh page views, tiles and overlay requests),
+    /// keeping zoom and scroll position.
+    func reattachDocument() {
+        guard let doc = pdfView.document else { return }
+        let scale = pdfView.scaleFactor
+        let wasAuto = pdfView.autoScales
+        let offset = scrollView?.contentOffset
+        pdfView.document = nil
+        pdfView.document = doc
+        if !wasAuto { pdfView.autoScales = false; pdfView.scaleFactor = scale }
+        pdfView.layoutDocumentView()
+        if let offset {
+            scrollView?.setContentOffset(offset, animated: false)
+            DispatchQueue.main.async { [weak self] in self?.scrollView?.setContentOffset(offset, animated: false) }
+        }
     }
 
     private func refreshIDMaps() {

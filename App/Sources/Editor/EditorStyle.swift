@@ -8,6 +8,10 @@ enum EditorStyle {
     static var aiUIColor: UIColor { UIColor(Theme.Colors.aiLine) }
     /// Soft AI background (active AI tool).
     static var aiSoft: Color { Theme.Colors.aiSoft }
+    /// Editor-only canvas around the pages: a soft, flat grey (light) / mid graphite (dark), so the
+    /// gaps between pages read as light separators rather than heavy dark bars when zoomed in.
+    /// (The app-wide `Theme.Colors.canvas` is left unchanged.)
+    static let canvas = Color(light: Color(hex: 0xE4E3E0), dark: Color(hex: 0x2A2A2D))
 }
 
 extension View {
@@ -29,14 +33,12 @@ struct Hairline: View {
 }
 
 extension View {
-    /// Slim translucent bar chrome for the top row (Study Paper palette: paper-white translucent
-    /// in light mode, graphite translucent in dark mode) with a crisp hairline.
+    /// Slim bar chrome for the top row and the floating toolbar (Study Paper palette: paper-white
+    /// in light mode, graphite in dark mode) with a crisp hairline. Opaque, so page text never
+    /// shows through and dark preset inks stay legible.
     func editorBarChrome(radius: CGFloat) -> some View {
         background {
-            ZStack {
-                RoundedRectangle(cornerRadius: radius, style: .continuous).fill(.ultraThinMaterial)
-                RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Theme.Colors.surface.opacity(0.6))
-            }
+            RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Theme.Colors.surfaceRaised)
         }
         .overlay(
             RoundedRectangle(cornerRadius: radius, style: .continuous)

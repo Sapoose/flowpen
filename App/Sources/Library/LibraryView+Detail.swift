@@ -29,9 +29,13 @@ extension LibraryView {
                 content.padding(.top, 20)
             }
             .padding(.horizontal, isCompact ? Theme.Space.l : Theme.Space.screenMargin)
+            .padding(.top, topInset)
             .padding(.bottom, selecting ? 120 : Theme.Space.huge)
         }
         .scrollDismissesKeyboard(.interactively)
+        // Pin the header to the status bar inset (see `topInset`) rather than the column's own top
+        // safe area, which jumps by the hidden nav bar's height on return from the editor.
+        .ignoresSafeArea(.container, edges: .top)
         .background(Theme.Colors.bg.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .dropDestination(for: DroppedPDF.self) { items, _ in
@@ -44,6 +48,7 @@ extension LibraryView {
         .overlay {
             if dropTargeted { dropOverlay }
         }
+        .overlay(alignment: .bottom) { bottomOverlays }
     }
 
     private var dropOverlay: some View {

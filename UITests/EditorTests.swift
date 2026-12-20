@@ -480,6 +480,52 @@ final class EditorTests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    /// Regression: a freshly inserted page must take ink right away (before, its overlay was
+    /// requested before the page had an id, so it had no ink surface until the notebook reopened).
+    func test11_WriteOnInsertedPage() throws {
+        let before = totalPages()
+        let start = Int(pillValue().split(separator: "/").first?.trimmingCharacters(in: .whitespaces) ?? "") ?? 1
+
+        // Zoom in first: the new page must open at fit-to-width, not at this zoom.
+        element("tool-hand").tap()
+        canvas.pinch(withScale: 2, velocity: 2)
+        sleep(1)
+        element("tool-pen").tap()
+
+        // More menu → Insert blank page (after the current page).
+        element("moreMenu").tap()
+        let insert = element("insertBlankPage")
+        XCTAssertTrue(insert.waitForExistence(timeout: 3), "Insert blank page menu item missing")
+        insert.tap()
+        XCTAssertTrue(waitForPill(prefix: "\(start + 1) /"), "Expected the new page \(start + 1), got \(pillValue())")
+        XCTAssertEqual(totalPages(), before + 1, "One page should have been added")
+        XCTAssertTrue(waitForStrokeCount { $0 == 0 }, "The new blank page should have a loaded, empty ink surface")
+        shot("40-inserted-page")
+
+        // Draw in the middle of the screen: the stroke must land on the new page.
+        stroke(from: (0.35, 0.55), to: (0.65, 0.58))
+        XCTAssertTrue(waitForStrokeCount { $0 == 1 }, "Stroke should land on the inserted page, got \(strokeCount())")
+        XCTAssertTrue(pillValue().hasPrefix("\(start + 1) /"), "Still on the inserted page")
+        shot("41-ink-on-inserted-page")
+
+        // Pages panel → Add page (appended at the end) takes ink as well.
+        element("thumbnailsButton").tap()
+        XCTAssertTrue(element("thumbnailsClose").waitForExistence(timeout: 5), "Thumbnails panel did not open")
+        let add = element("thumbnailsAddPage")
+        for _ in 0..<12 where !add.exists { element("thumbnailsSheet").swipeUp(velocity: .fast) }
+        if add.waitForExistence(timeout: 3) {
+            add.tap()
+            let last = before + 2
+            XCTAssertTrue(waitForPill(prefix: "\(last) /"), "Expected the appended page \(last), got \(pillValue())")
+            element("thumbnailsButton").tap()
+            sleep(1)
+            XCTAssertTrue(waitForStrokeCount { $0 == 0 }, "Appended page should start empty")
+            stroke(from: (0.35, 0.55), to: (0.65, 0.58))
+            XCTAssertTrue(waitForStrokeCount { $0 == 1 }, "Stroke should land on the appended page, got \(strokeCount())")
+        }
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     func test5_DockLeft() throws {
         let grabber = element("toolbarGrabber")
         XCTAssertTrue(grabber.waitForExistence(timeout: 3))

@@ -126,9 +126,20 @@ enum CoverCache {
         return c
     }()
 
+    /// Paper style of blank notebooks (from `blank.marker`), so re-created tiles draw it on their first frame.
+    @MainActor private static var blankStyles: [UUID: PaperStyle] = [:]
+
     static func cached(_ id: UUID) -> UIImage? { cache.object(forKey: id as NSUUID) }
-    static func invalidate(_ id: UUID) { cache.removeObject(forKey: id as NSUUID) }
-    static func removeAll() { cache.removeAllObjects() }
+    @MainActor static func cachedBlankStyle(_ id: UUID) -> PaperStyle? { blankStyles[id] }
+    @MainActor static func setBlankStyle(_ style: PaperStyle, for id: UUID) { blankStyles[id] = style }
+    @MainActor static func invalidate(_ id: UUID) {
+        cache.removeObject(forKey: id as NSUUID)
+        blankStyles[id] = nil
+    }
+    @MainActor static func removeAll() {
+        cache.removeAllObjects()
+        blankStyles.removeAll()
+    }
 
     /// Loads cover.jpg off the main thread; regenerates it at ~600 px tall from the PDF when it is smaller.
     static func load(id: UUID, coverURL: URL, pdfURL: URL) async -> UIImage? {
@@ -161,6 +172,16 @@ struct PageCover: View {
 
     @State private var page: UIImage?
     @State private var blankStyle: PaperStyle?
+
+    /// Seeds the cover from the caches so a tile SwiftUI re-creates (popover dismissal, list reorder,
+    /// return from the editor) paints its page on the first frame instead of flashing blank paper.
+    @MainActor
+    init(notebook: Notebook, showsBadge: Bool = true) {
+        self.notebook = notebook
+        self.showsBadge = showsBadge
+        _blankStyle = State(initialValue: CoverCache.cachedBlankStyle(notebook.id))
+        _page = State(initialValue: CoverCache.cached(notebook.id))
+    }
 
     private let paper = Color(light: Color(hex: 0xFFFEFA), dark: Color(hex: 0xE9E5DC))
     private let paperInk = Color(hex: 0x1B1915)
@@ -220,7 +241,9 @@ struct PageCover: View {
             let store = LibraryStore.shared
             let marker = store.folder(for: notebook.id).appendingPathComponent("blank.marker")
             if let data = try? Data(contentsOf: marker) {
-                blankStyle = PaperStyle(rawValue: String(decoding: data, as: UTF8.self)) ?? .blank
+                let style = PaperStyle(rawValue: String(decoding: data, as: UTF8.self)) ?? .blank
+                CoverCache.setBlankStyle(style, for: notebook.id)
+                blankStyle = style
                 return
             }
             if let hit = CoverCache.cached(notebook.id) { page = hit; return }

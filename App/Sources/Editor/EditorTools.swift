@@ -66,8 +66,10 @@ final class EditorToolState: ObservableObject {
 
     private let defaults = UserDefaults.standard
 
-    /// PerfectFreehand sizes (nominal diameter in page points).
-    static let inkPenWidths: [Double] = [1.2, 1.6, 2.6, 3.6, 4.8]
+    /// PerfectFreehand sizes (nominal diameter in page points). Ordinary writing pressure draws
+    /// the nominal width (fountain pressure calibration in InkCore). Default index 2 = 1.8 pt:
+    /// small handwriting stays open. (Build ≤ 156 was [1.2, 1.6, 2.6, 3.6, 4.8] with ~1.4× ink.)
+    static let inkPenWidths: [Double] = [1.2, 1.5, 1.8, 2.6, 3.6]
     static let inkHighlighterWidths: [Double] = [12, 18, 26]
 
     init() {
@@ -78,7 +80,7 @@ final class EditorToolState: ObservableObject {
         if let w5 = d.object(forKey: "editor.penWidth5") as? Int {
             penWidthIndex = Self.clamp(w5, Self.inkPenWidths.count)
         } else {
-            // Migrate the old 3-width index (1.6 / 2.6 / 4.4) to the 5 widths.
+            // Migrate the old 3-width index (thin / medium / thick) to the 5 widths.
             penWidthIndex = [1, 2, 4][Self.clamp(d.object(forKey: "editor.penWidth") as? Int ?? 1, 3)]
         }
         penType = PenType(rawValue: d.string(forKey: "editor.penType") ?? "") ?? .fountain

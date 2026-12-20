@@ -33,7 +33,17 @@ struct AIAnswerContainer: View {
             case .card: card
             }
         }
-        .transition(.opacity.combined(with: .scale(scale: 0.98)))
+        // One transition per surface: docked surfaces slide in from their edge; the card fades
+        // (no scale, so its text is never rasterized mid-transition).
+        .transition(presentationTransition)
+    }
+
+    private var presentationTransition: AnyTransition {
+        switch presentation {
+        case .sidePanel: return .move(edge: .trailing)
+        case .bottomSheet: return .move(edge: .bottom)
+        case .card: return .opacity
+        }
     }
 
     // MARK: Side panel (landscape)
@@ -122,28 +132,36 @@ struct AIAnswerContainer: View {
 
     // MARK: Floating card (both orientations)
 
+    /// Where the card sits. Decided once when the answer opens (and on rotation / a new
+    /// question), never re-derived from the card's live height, so the card doesn't jump while
+    /// it fills in. `.bottom` = docked where the portrait tray was, growing upward.
+    private enum CardAnchor: Equatable { case bottom, point(CGPoint) }
+
     private var cardWidth: CGFloat { min(Theme.Size.floatingCardWidth, size.width - 32) }
     private var cardMaxHeight: CGFloat { size.height * 0.6 }
+    private static let cardMargin: CGFloat = 16
+    /// Planning height for placement decisions (the live height is only used for clamping).
+    private var cardPlanHeight: CGFloat { min(cardMaxHeight, 360) }
 
-    private func defaultCardOrigin() -> CGPoint {
-        let w = cardWidth, margin: CGFloat = 16
+    private func defaultCardAnchor() -> CardAnchor {
+        let w = cardWidth, margin = Self.cardMargin
         let top = EditorChrome.panelTop + 12
-        let estimatedH = min(cardMaxHeight, max(cardHeight, 280))
-        if let sel = controller.selection, !sel.isFullPage,
-           let r = controller.provider?.rectOnScreen(pageID: sel.pageID, region: sel.region) {
-            if isPortrait {
-                // Portrait: below the selection at the right; flip above if it doesn't fit.
-                let x = size.width - w - margin
-                var y = r.maxY + 16
-                if y + estimatedH > size.height - margin { y = r.minY - 16 - estimatedH }
-                return CGPoint(x: x, y: max(top, y))
+        let sel = selectionOnScreen
+        if isPortrait {
+            // Portrait: the tray was docked at the bottom, so the answer opens right there —
+            // unless that would cover the selection; then it opens at the top.
+            if let r = sel, r.maxY > size.height - margin - cardPlanHeight - 16 {
+                return .point(CGPoint(x: size.width - w - margin, y: top))
             }
+            return .bottom
+        }
+        if let r = sel {
             var x = r.maxX + 16
             if x + w > size.width - margin { x = r.minX - 16 - w }
             if x < margin { x = size.width - w - margin }
-            return CGPoint(x: x, y: max(top, r.minY))
+            return .point(CGPoint(x: x, y: max(top, r.minY)))
         }
-        return CGPoint(x: size.width - w - margin, y: top)
+        return .point(CGPoint(x: size.width - w - margin, y: top))
     }
 
     private func clampedCardOrigin(_ p: CGPoint) -> CGPoint {
@@ -164,19 +182,38 @@ struct AIAnswerContainer: View {
         return controller.provider?.rectOnScreen(pageID: sel.pageID, region: sel.region)
     }
 
-    private var cardOrigin: CGPoint {
-        var stored = cardX >= 0 && cardY >= 0 ? CGPoint(x: cardX, y: cardY) : defaultCardOrigin()
-        // Layout rule: a remembered position that would cover the selection yields to the default.
-        if let sel = selectionOnScreen, cardDrag == .zero,
-           CGRect(origin: stored, size: CGSize(width: cardWidth, height: min(cardHeight, cardMaxHeight)))
+    /// Remembered position (if any), else the default; a remembered position that would cover
+    /// the selection yields to the default.
+    private func placeCard() -> CardAnchor {
+        guard cardX >= 0 && cardY >= 0 else { return defaultCardAnchor() }
+        let stored = CGPoint(x: cardX, y: cardY)
+        if let sel = selectionOnScreen,
+           CGRect(origin: stored, size: CGSize(width: cardWidth, height: cardPlanHeight))
                .insetBy(dx: 8, dy: 8).intersects(sel) {
-            stored = defaultCardOrigin()
+            return defaultCardAnchor()
         }
-        let moved = CGPoint(x: stored.x + cardDrag.width, y: stored.y + cardDrag.height)
-        return clampedCardOrigin(moved)
+        return .point(stored)
+    }
+
+    @State private var cardAnchor: CardAnchor?
+
+    /// Top-left of the card in overlay coordinates (for drag end / bottom-docked conversion).
+    private var cardOrigin: CGPoint {
+        let anchor = cardAnchor ?? placeCard()
+        let base: CGPoint
+        switch anchor {
+        case .bottom:
+            base = CGPoint(x: size.width - cardWidth - Self.cardMargin,
+                           y: size.height - Self.cardMargin - min(cardHeight, cardMaxHeight))
+        case .point(let p):
+            base = p
+        }
+        return clampedCardOrigin(CGPoint(x: base.x + cardDrag.width, y: base.y + cardDrag.height))
     }
 
     private var card: some View {
+        let anchor = cardAnchor ?? placeCard()
+        let bottom = anchor == .bottom
         let origin = cardOrigin
         return AIAnswerContent(controller: controller, presentation: .card,
                                maxBodyHeight: cardMaxHeight - 190,
@@ -186,6 +223,7 @@ struct AIAnswerContainer: View {
                                    withAnimation(Theme.Motion.smooth) {
                                        cardX = Double(end.x)
                                        cardY = Double(end.y)
+                                       cardAnchor = .point(end)
                                        cardDrag = .zero
                                    }
                                })
@@ -194,24 +232,26 @@ struct AIAnswerContainer: View {
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
                 .strokeBorder(Theme.Colors.rule, lineWidth: AIStyle.hairline)
                 .allowsHitTesting(false))
-            // Shadow on a static shape behind the card, not on the (changing) content.
-            // Lightly translucent card: material + surface @ 88%, one static background layer
-            // (with the shadow) that is not re-rendered per token.
+            // Solid surface (DESIGN.md: no materials) with the shadow on a static shape behind
+            // the card, not on the changing content. No blur → no half-rendered first frame.
             .background(
-                ZStack {
-                    RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                    RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
-                        .fill(Theme.Colors.surface.opacity(0.88))
-                }
-                .compositingGroup()
-                .elevation(.high)
+                RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
+                    .fill(Theme.Colors.surfaceRaised)
+                    .elevation(.high)
             )
             .background(GeometryReader { g in
                 Color.clear.onAppear { cardHeight = g.size.height }
                     .onChange(of: g.size.height) { cardHeight = $0 }
             })
-            .offset(x: origin.x, y: origin.y)
+            // Bottom-docked: laid out against the bottom edge so growth goes upward without any
+            // height round-trip; otherwise positioned from the top-left. Same view either way.
+            .offset(x: bottom ? cardDrag.width - Self.cardMargin : origin.x,
+                    y: bottom ? cardDrag.height - Self.cardMargin : origin.y)
+            .frame(width: size.width, height: size.height, alignment: bottom ? .bottomTrailing : .topLeading)
+            .onAppear { if cardAnchor == nil { cardAnchor = placeCard() } }
+            .onChange(of: controller.thread?.id) { _ in cardAnchor = placeCard() }
+            // Rotation re-places the card; a height-only change (keyboard) just clamps it.
+            .onChange(of: size.width) { _ in cardAnchor = placeCard() }
     }
 }
 
@@ -292,7 +332,7 @@ struct AIAnswerContent: View {
             AIHairline()
             footer
         }
-        .onChange(of: controller.focusFollowupTick) { _ in fieldFocused = true }
+        .onChange(of: controller.focusFollowupTick) { _ in focusField() }
         .onChange(of: status.drawRequest) { req in
             guard let req else { return }
             openDrawPad(context: req.context)
@@ -325,7 +365,7 @@ struct AIAnswerContent: View {
         guard let t = controller.thread else { return "" }
         let action = AIQuickAction.from(t.messages.first?.mode)?.label ?? AIQuickAction.custom.label
         if let n = controller.provider?.pageNumber(of: t.pageID) {
-            return AIL.t("P. \(n) · \(action)")
+            return AIL.af("P. %lld · %@", n, action)
         }
         return action
     }
@@ -365,7 +405,7 @@ struct AIAnswerContent: View {
                 headerButton(symbol: modeToggleSymbol, label: modeToggleLabel, id: "aiModeToggle") {
                     controller.toggleAnswerMode()
                 }
-                headerButton(symbol: "xmark", label: AIL.t("Close"), id: "aiCloseButton") {
+                headerButton(symbol: "xmark", label: AIL.a("Close"), id: "aiCloseButton") {
                     dictation.stop()
                     controller.closeAnswer()
                 }
@@ -387,7 +427,7 @@ struct AIAnswerContent: View {
     }
 
     private var modeToggleLabel: String {
-        presentation == .card ? AIL.t("Dock answer") : AIL.t("Float answer")
+        presentation == .card ? AIL.a("Dock answer") : AIL.a("Float answer")
     }
 
     private func headerButton(symbol: String, label: String, id: String, action: @escaping () -> Void) -> some View {
@@ -423,7 +463,7 @@ struct AIAnswerContent: View {
                     Image(systemName: "info.circle")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Theme.Colors.textTertiary)
-                    Text(AIL.t("Today's Opus limit is reached, so Sonnet answered."))
+                    Text(AIL.a("Today's Opus limit is reached, so Sonnet answered."))
                         .font(Theme.Font.footnote)
                         .foregroundStyle(Theme.Colors.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -464,18 +504,18 @@ struct AIAnswerContent: View {
         let pair = controller.opinionPair
         let agree = controller.opinionsAgree()
         return VStack(alignment: .leading, spacing: 8) {
-            Picker(AIL.t("Answer"), selection: Binding(get: { status.variant }, set: { controller.showVariant($0) })) {
-                Text(AIModelName.display(pair?.first.model) ?? AIL.t("First")).tag(0)
-                Text(AIModelName.display(pair?.second.model) ?? AIL.t("Second")).tag(1)
+            Picker(AIL.a("Answer"), selection: Binding(get: { status.variant }, set: { controller.showVariant($0) })) {
+                Text(AIModelName.display(pair?.first.model) ?? AIL.a("First")).tag(0)
+                Text(AIModelName.display(pair?.second.model) ?? AIL.a("Second")).tag(1)
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("aiOpinionPicker")
             HStack(spacing: 8) {
                 Image(systemName: agree == true ? "checkmark.square.fill" : agree == false ? "exclamationmark.square.fill" : "square.split.2x1")
                     .foregroundStyle(agree == true ? Theme.Colors.success : agree == false ? Theme.Colors.warning : Theme.Colors.textTertiary)
-                Text(agree == true ? AIL.t("Same result from both models.")
-                     : agree == false ? AIL.t("Different results — compare both answers.")
-                     : AIL.t("Two answers — switch to compare."))
+                Text(agree == true ? AIL.a("Same result from both models.")
+                     : agree == false ? AIL.a("Different results — compare both answers.")
+                     : AIL.a("Two answers — switch to compare."))
                     .font(Theme.Font.footnote)
                     .foregroundStyle(Theme.Colors.textSecondary)
             }
@@ -495,7 +535,7 @@ struct AIAnswerContent: View {
                 // NEXT: the model's suggestions, then fixed intents — one plain chip style.
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        AIEyebrow(text: AIL.t("Next"))
+                        AIEyebrow(text: AIL.a("Next"))
                         ForEach(Array(suggestions.enumerated()), id: \.offset) { i, q in
                             Button { controller.sendFollowup(q) } label: {
                                 AIChipLabel(title: q, symbol: nil)
@@ -539,7 +579,7 @@ struct AIAnswerContent: View {
                         RoundedRectangle(cornerRadius: 2, style: .continuous)
                             .fill(Theme.Colors.textPrimary)
                             .frame(width: 9, height: 9)
-                        Text(AIL.t("Stop"))
+                        Text(AIL.a("Stop"))
                             .font(Theme.Font.chip)
                             .foregroundStyle(Theme.Colors.textPrimary)
                     }
@@ -565,31 +605,31 @@ struct AIAnswerContent: View {
 
     private var actionRow: some View {
         HStack(spacing: 6) {
-            labeledButton(AIL.t("Note on page"), symbol: "note.text.badge.plus", id: "aiNoteButton") {
+            labeledButton(AIL.a("Note on page"), symbol: "note.text.badge.plus", id: "aiNoteButton") {
                 controller.addAnswerNote()
             }
-            labeledButton(speaker.isSpeaking ? AIL.t("Stop") : AIL.t("Listen"),
+            labeledButton(speaker.isSpeaking ? AIL.a("Stop") : AIL.a("Listen"),
                           symbol: speaker.isSpeaking ? "speaker.wave.2.fill" : "speaker.wave.2",
                           id: "aiSpeakButton", active: speaker.isSpeaking) {
                 controller.toggleSpeak()
             }
             // Tap: plain text (Markdown stripped, LaTeX kept readable). Long-press: Markdown.
-            circleButton(symbol: copied ? "checkmark" : "doc.on.doc", label: AIL.t("Copy"),
+            circleButton(symbol: copied ? "checkmark" : "doc.on.doc", label: AIL.a("Copy"),
                          id: "aiCopyButton", active: copied) {
                 copy(markdown: false)
             }
             .contextMenu {
                 Button { copy(markdown: false) } label: {
-                    Label(AIL.t("Copy text"), systemImage: "doc.on.doc")
+                    Label(AIL.a("Copy text"), systemImage: "doc.on.doc")
                 }
                 Button { copy(markdown: true) } label: {
-                    Label(AIL.t("Copy as Markdown + LaTeX"), systemImage: "chevron.left.forwardslash.chevron.right")
+                    Label(AIL.a("Copy as Markdown + LaTeX"), systemImage: "chevron.left.forwardslash.chevron.right")
                 }
             }
             Spacer(minLength: 8)
             if !controller.hasSecondOpinion {
                 Button { controller.strongerSolve() } label: {
-                    Label(AIL.t("Second opinion · \(AIModelName.display(controller.secondOpinionTier) ?? "Opus")"),
+                    Label(AIL.af("Second opinion · %@", AIModelName.display(controller.secondOpinionTier) ?? "Opus"),
                           systemImage: "arrow.triangle.branch")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(AIStyle.line)
@@ -673,7 +713,7 @@ struct AIAnswerContent: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(AIL.t("Remove quote"))
+            .accessibilityLabel(AIL.a("Remove quote"))
             .accessibilityIdentifier("aiQuoteRemove")
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -686,7 +726,7 @@ struct AIAnswerContent: View {
 
     private var inputField: some View {
         HStack(spacing: 2) {
-            TextField(controller.pendingQuote != nil ? AIL.t("Ask about the quote… (or just send)") : AIL.t("Ask a follow-up…"),
+            TextField(controller.pendingQuote != nil ? AIL.a("Ask about the quote… (or just send)") : AIL.a("Ask a follow-up…"),
                       text: $followupText)
                 .font(Theme.Font.callout)
                 .textFieldStyle(.plain)
@@ -694,6 +734,8 @@ struct AIAnswerContent: View {
                 .submitLabel(.send)
                 .onSubmit(send)
                 .padding(.leading, 16)
+                // The whole 46 pt box is the field (not just the ~20 pt text line).
+                .frame(maxHeight: .infinity)
                 .accessibilityIdentifier("aiFollowupField")
             Button { openDrawPad(context: nil) } label: {
                 Image(systemName: "pencil.and.scribble")
@@ -704,7 +746,7 @@ struct AIAnswerContent: View {
             }
             .buttonStyle(.plain)
             .disabled(status.phase != .done)
-            .accessibilityLabel(AIL.t("Write/draw"))
+            .accessibilityLabel(AIL.a("Write/draw"))
             .accessibilityIdentifier("aiDrawButton")
             AIMicButton(dictation: dictation, identifier: "aiFollowupMic") { followupText = $0 }
             AISendButton(enabled: canSend, identifier: "aiFollowupSend", action: send)
@@ -712,10 +754,22 @@ struct AIAnswerContent: View {
         }
         .frame(height: 46)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous)
-            .fill(Theme.Colors.bg))
+            .fill(Theme.Colors.bg)
+            // Taps on the box's padding (outside the text field itself) also start typing.
+            .onTapGesture { fieldFocused = true })
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous)
             .strokeBorder(Theme.Colors.rule, lineWidth: AIStyle.hairline))
         .disabled(controller.thread == nil)
+    }
+
+    /// Focus the follow-up field reliably. The request usually comes from the web view (quote
+    /// pill, "No, fix it"), which still holds first responder in that run-loop turn, and the quote
+    /// chip is being inserted above the field; setting focus right away is dropped. Wait a beat,
+    /// and reset a stale `true` first so the assignment is an actual change.
+    private func focusField() {
+        guard !drawing, controller.thread != nil else { return }
+        if fieldFocused { fieldFocused = false }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { fieldFocused = true }
     }
 
     private func send() {
@@ -875,7 +929,7 @@ struct AIThinkingRow: View {
             .accessibilityHidden(true)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(AIL.t("Thinking…"))
+        .accessibilityLabel(AIL.a("Thinking…"))
         .accessibilityIdentifier("aiThinking")
     }
 }
@@ -923,9 +977,9 @@ struct AIFailureView: View {
     var body: some View {
         if queued {
             notice(symbol: "clock", tint: Theme.Colors.warning,
-                   title: AIL.t("Offline — question queued"),
-                   detail: waiting > 1 ? AIL.t("\(waiting) waiting. They're answered when you're back online.")
-                                       : AIL.t("It's answered when you're back online. Keep studying."),
+                   title: AIL.a("Offline — question queued"),
+                   detail: waiting > 1 ? AIL.af("%lld waiting. They're answered when you're back online.", waiting)
+                                       : AIL.a("It's answered when you're back online. Keep studying."),
                    showRetry: false)
         } else if let resume {
             resumeNotice(resume)
@@ -941,13 +995,13 @@ struct AIFailureView: View {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(Theme.Colors.danger)
-                Text(failure == .offline ? AIL.t("The connection dropped.") : AIL.t("The answer stopped early."))
+                Text(failure == .offline ? AIL.a("The connection dropped.") : AIL.a("The answer stopped early."))
                     .font(Theme.Font.subhead)
                     .foregroundStyle(Theme.Colors.textPrimary)
             }
             HStack(spacing: 8) {
                 Button(action: resume) {
-                    Label(AIL.t("Resume where it stopped"), systemImage: "play")
+                    Label(AIL.a("Resume where it stopped"), systemImage: "play")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(AIStyle.line)
                         .padding(.horizontal, 12)
@@ -959,12 +1013,12 @@ struct AIFailureView: View {
                 .buttonStyle(AIChipButtonStyle())
                 .accessibilityIdentifier("aiResumeButton")
                 Button(action: retry) {
-                    AIOutlinedButtonLabel(title: AIL.t("Start over"), symbol: "arrow.counterclockwise")
+                    AIOutlinedButtonLabel(title: AIL.a("Start over"), symbol: "arrow.counterclockwise")
                 }
                 .buttonStyle(AIChipButtonStyle())
                 .accessibilityIdentifier("aiRetryButton")
             }
-            Text(AIL.t("Resuming doesn't use a question from today's quota."))
+            Text(AIL.a("Resuming doesn't use a question from today's quota."))
                 .font(Theme.Font.footnote)
                 .foregroundStyle(Theme.Colors.textTertiary)
         }
@@ -980,18 +1034,18 @@ struct AIFailureView: View {
             quota(q)
         case .offline:
             notice(symbol: "wifi.slash", tint: Theme.Colors.warning,
-                   title: AIL.t("You're offline"),
-                   detail: AIL.t("Drawing still works. Try again when you're back online."),
+                   title: AIL.a("You're offline"),
+                   detail: AIL.a("Drawing still works. Try again when you're back online."),
                    showRetry: true)
         case .unauthorized, .notConfigured:
             notice(symbol: "exclamationmark.triangle", tint: Theme.Colors.danger,
-                   title: AIL.t("AI isn't available in this build."),
+                   title: AIL.a("AI isn't available in this build."),
                    detail: nil, showRetry: false)
         case .server:
             notice(symbol: "exclamationmark.triangle", tint: Theme.Colors.danger,
-                   title: AIL.t("Something went wrong."),
-                   detail: hasPartial ? AIL.t("The answer stopped early. Your question is saved — try again.")
-                                      : AIL.t("Your question is saved — try again."),
+                   title: AIL.a("Something went wrong."),
+                   detail: hasPartial ? AIL.a("The answer stopped early. Your question is saved — try again.")
+                                      : AIL.a("Your question is saved — try again."),
                    showRetry: true)
         }
     }
@@ -1002,7 +1056,7 @@ struct AIFailureView: View {
             Image(systemName: "hourglass")
                 .font(.system(size: 28, weight: .regular))
                 .foregroundStyle(Theme.Colors.warning)
-            Text(AIL.t("You've used today's AI questions"))
+            Text(AIL.a("You've used today's AI questions"))
                 .font(Theme.Font.serifHeadline)
                 .foregroundStyle(Theme.Colors.textPrimary)
                 .multilineTextAlignment(.center)
@@ -1016,30 +1070,30 @@ struct AIFailureView: View {
                         }
                     }
                     .frame(width: 180, height: 4)
-                    Text(AIL.t("\(q.usedTotal) of \(q.limitTotal) used. Your questions reset at midnight."))
+                    Text(AIL.af("%lld of %lld used. Your questions reset at midnight.", q.usedTotal, q.limitTotal))
                 }
                 .font(Theme.Font.footnote)
                 .foregroundStyle(Theme.Colors.textSecondary)
                 .multilineTextAlignment(.center)
             } else {
-                Text(AIL.t("Your questions reset at midnight."))
+                Text(AIL.a("Your questions reset at midnight."))
                     .font(Theme.Font.footnote)
                     .foregroundStyle(Theme.Colors.textSecondary)
             }
-            Text(AIL.t("Your earlier answers and history stay open."))
+            Text(AIL.a("Your earlier answers and history stay open."))
                 .font(Theme.Font.footnote)
                 .foregroundStyle(Theme.Colors.textTertiary)
                 .multilineTextAlignment(.center)
             HStack(spacing: 8) {
                 if let openHistory {
                     Button(action: openHistory) {
-                        AIOutlinedButtonLabel(title: AIL.t("Questions"), symbol: "clock.arrow.circlepath")
+                        AIOutlinedButtonLabel(title: AIL.a("Questions"), symbol: "clock.arrow.circlepath")
                     }
                     .buttonStyle(AIChipButtonStyle())
                     .accessibilityIdentifier("aiQuotaHistory")
                 }
                 Button(action: dismiss) {
-                    AIOutlinedButtonLabel(title: AIL.t("OK"), symbol: nil)
+                    AIOutlinedButtonLabel(title: AIL.a("OK"), symbol: nil)
                         .frame(minWidth: 96)
                 }
                 .buttonStyle(AIChipButtonStyle())
@@ -1073,7 +1127,7 @@ struct AIFailureView: View {
             Spacer(minLength: 8)
             if showRetry {
                 Button(action: retry) {
-                    AIOutlinedButtonLabel(title: AIL.t("Retry"), symbol: "arrow.clockwise")
+                    AIOutlinedButtonLabel(title: AIL.a("Retry"), symbol: "arrow.clockwise")
                 }
                 .buttonStyle(AIChipButtonStyle())
                 .accessibilityIdentifier("aiRetryButton")

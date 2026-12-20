@@ -83,15 +83,20 @@ public struct InkStroke: Equatable, Identifiable, Sendable {
     /// Centre-line positions.
     public var positions: [InkVec] { points.map { $0.vec } }
 
-    /// Recommended outline options for this stroke's tool and width (`last: true`, finished stroke).
+    /// Saved strokes end on the streamlined last point — exactly where the live tip was drawn
+    /// (`last: true` would pin it to the raw point, a visible hop on fast flicks).
+    public static let outlineUsesLast = false
+
+    /// Outline options for this stroke's tool and width: the live options (no tapers, no end-noise
+    /// skip), so a saved stroke renders like its last live frame.
     public func strokeOptions() -> InkStrokeOptions {
-        var o = InkStrokeOptions.forStroke(tool, width: width, length: length)
-        o.last = true
+        var o = InkStrokeOptions.forStroke(tool, width: width)
+        o.last = Self.outlineUsesLast
         return o
     }
 
-    /// Fillable outline polygon of the finished stroke. Uses the same options as live drawing (with
-    /// `last: true`), so the committed stroke looks exactly like the live one; pass options to override.
+    /// Fillable outline polygon of the finished stroke. Uses the same options as live drawing, so
+    /// the committed stroke looks exactly like the live one; pass options to override.
     public func outline(options: InkStrokeOptions? = nil) -> [InkVec] {
         PerfectFreehand.stroke(points, options: options ?? strokeOptions())
     }

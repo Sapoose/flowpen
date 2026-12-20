@@ -153,7 +153,7 @@ enum InkRenderer {
     /// Draws `drawing` into `ctx`, whose user space is page overlay points (origin top-left).
     /// - Parameters:
     ///   - clip: only strokes whose bounds intersect it are drawn (spatial culling).
-    ///   - faded: strokes drawn at 30 % (whole-stroke eraser preview).
+    ///   - faded: strokes about to be erased (whole-stroke eraser preview): `erasePreview` tint.
     ///   - hidden: strokes not drawn (being dragged by the lasso).
     /// Colour a stroke is shown in. Pencil is slightly translucent. `darkPage` (Dark PDF page tone,
     /// display only): very dark ink becomes off-white #ECE7DD, very light pen ink is darkened, so
@@ -180,6 +180,20 @@ enum InkRenderer {
         return (r, g, b, a)
     }
 
+    /// Whole-stroke eraser preview colour: the stroke colour pulled 45 % toward an alert red, at
+    /// 25 % of its alpha (distinct from translucent pencil graphite; a plain fill, cheap to draw).
+    static func erasePreview(_ c: (r: Double, g: Double, b: Double, a: Double)) -> (r: Double, g: Double, b: Double, a: Double) {
+        let k = 0.45
+        return (c.r + (0.86 - c.r) * k, c.g + (0.24 - c.g) * k, c.b + (0.20 - c.b) * k, c.a * 0.25)
+    }
+
+    static func erasePreviewColor(for stroke: InkStroke, darkPage: Bool) -> UIColor {
+        let d = displayColor(stroke.color, tool: stroke.tool, darkPage: darkPage,
+                             meanPressure: stroke.tool == .pencil ? InkPathCache.mean(stroke) : 0.5)
+        let e = erasePreview(d)
+        return UIColor(red: e.r, green: e.g, blue: e.b, alpha: e.a)
+    }
+
     static func uiColor(for stroke: InkStroke, darkPage: Bool) -> UIColor {
         let d = displayColor(stroke.color, tool: stroke.tool, darkPage: darkPage,
                              meanPressure: stroke.tool == .pencil ? InkPathCache.mean(stroke) : 0.5)
@@ -204,17 +218,22 @@ enum InkRenderer {
             if blend != currentBlend { ctx.setBlendMode(blend); currentBlend = blend }
             let mean = stroke.tool == .pencil ? (cache?.meanPressure(for: stroke) ?? InkPathCache.mean(stroke)) : 0.5
             let c = displayColor(stroke.color, tool: stroke.tool, darkPage: darkPage, meanPressure: mean)
-            let alpha = c.a * (faded.contains(stroke.id) ? 0.3 : 1)
+            let isFaded = !faded.isEmpty && faded.contains(stroke.id)
             ctx.addPath(path(for: stroke, cache: cache))
-            if stroke.tool == .pencil, let grain = PencilGrain.pattern(r: c.r, g: c.g, b: c.b) {
+            if isFaded {
+                // To-be-erased preview: a faint red-tinted ghost, clearly not pencil graphite.
+                let e = erasePreview(c)
+                ctx.setFillColor(red: e.r, green: e.g, blue: e.b, alpha: e.a)
+                ctx.fillPath(using: .winding)
+            } else if stroke.tool == .pencil, let grain = PencilGrain.pattern(r: c.r, g: c.g, b: c.b) {
                 // Paper grain: a cached tinted noise tile used as the fill pattern.
                 ctx.saveGState()
-                ctx.setAlpha(CGFloat(alpha))
+                ctx.setAlpha(CGFloat(c.a))
                 ctx.setFillColor(grain)
                 ctx.fillPath(using: .winding)
                 ctx.restoreGState()
             } else {
-                ctx.setFillColor(red: c.r, green: c.g, blue: c.b, alpha: alpha)
+                ctx.setFillColor(red: c.r, green: c.g, blue: c.b, alpha: c.a)
                 ctx.fillPath(using: .winding)
             }
         }
@@ -694,9 +713,21 @@ final class InkPageView: UIView {
     private func refreshAllLevels() {
         refreshTask?.cancel()
         refreshTask = nil
-        guard let old = tiles, superview != nil else { return }
+        guard let old = tiles else { return }
         let fresh = makeTiledLayer()
         fresh.state = InkTiledLayer.State(drawing: drawing, faded: faded, hidden: selectionHidden, generation: generation, darkPage: darkPage)
+        guard superview != nil else {
+            // Detached (e.g. drawing replaced before the overlay is attached): nothing is on
+            // screen, so swap at once — the old layer's cached zoom levels must never show again.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.insertSublayer(fresh, below: old)
+            old.removeFromSuperlayer()
+            CATransaction.commit()
+            tiles = fresh
+            for (pid, r) in pendingRects { fresh.awaitCoverage(id: pid, rect: r) }
+            return
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.insertSublayer(fresh, below: old)
@@ -883,6 +914,8 @@ final class InkPageView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         live.path = body
+        let cap: CAShapeLayerLineCap = frame.roundTip ? .round : .butt
+        if liveTail.lineCap != cap { liveTail.lineCap = cap; predicted.lineCap = cap }
         liveTail.lineWidth = CGFloat(frame.tipRadius * 2)
         liveTail.path = tail
         predicted.lineWidth = CGFloat(frame.tipRadius * 2)
@@ -1119,7 +1152,7 @@ final class InkPageView: UIView {
         onCommit?(old, drawing)
     }
 
-    /// Calm erase: removed strokes fade from their 30 % preview to 0 while shrinking ~1 pt (150 ms).
+    /// Calm erase: removed strokes fade from their erase preview to 0 while shrinking ~1 pt (150 ms).
     private func fadeOut(_ strokes: [InkStroke]) {
         guard !strokes.isEmpty, strokes.count <= 400 else { return }
         let container = CALayer()
@@ -1131,7 +1164,7 @@ final class InkPageView: UIView {
             l.frame = bounds
             l.contentsScale = scale
             l.path = pathCache.path(for: s)
-            l.fillColor = InkRenderer.uiColor(for: s, darkPage: darkPage).withAlphaComponent(CGFloat(s.color.alpha) * 0.3).cgColor
+            l.fillColor = InkRenderer.erasePreviewColor(for: s, darkPage: darkPage).cgColor
             container.addSublayer(l)
             r = r.union(s.bounds.cgRect)
         }
@@ -1582,7 +1615,8 @@ final class InkPageView: UIView {
                 hoverLayer.strokeColor = UIColor(white: 0.35, alpha: 0.6).cgColor
                 hoverLayer.lineWidth = 1 / scale
             case .ink(let tool, let color, let width):
-                let r = CGFloat(max(width / 2, 1))
+                // The width ordinary writing really draws (fountain: nominal; others ≈ 1.04×).
+                let r = CGFloat(max(InkStrokeOptions.typicalDiameter(tool, width: width) / 2, 0.4))
                 hoverLayer.path = UIBezierPath(ovalIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)).cgPath
                 hoverLayer.fillColor = InkRenderer.uiColor(color, tool: tool, darkPage: darkPage).withAlphaComponent(0.5).cgColor
                 hoverLayer.strokeColor = nil
@@ -1642,7 +1676,7 @@ enum PencilKitBridge {
         var out: [PKStroke] = []
         out.reserveCapacity(ink.strokes.count)
         for s in ink.strokes where !s.points.isEmpty {
-            let thinning = s.tool == .pen ? InkStrokeOptions.pen().thinning : 0
+            let thinning = s.tool == .highlighter ? 0 : InkStrokeOptions.forTool(s.tool, width: s.width).thinning
             let points: [PKStrokePoint] = s.points.map { p in
                 let d = max(0.3, s.width * (1 - thinning + 2 * thinning * p.pressure))
                 return PKStrokePoint(location: CGPoint(x: p.x, y: p.y), timeOffset: p.time,

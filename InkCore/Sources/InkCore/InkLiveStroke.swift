@@ -64,7 +64,8 @@ public final class InkLiveStrokeBuilder {
                 let first = PerfectFreehand.firstStrokePoint(prevLast)
                 committed.append(first)
                 walker = PerfectFreehand.StreamlineWalker(
-                    prev: first, t: 0.15 + (1 - options.streamline) * 0.85, size: options.size)
+                    prev: first, t: 0.15 + (1 - options.streamline) * 0.85,
+                    size: options.minimumLength ?? options.size)
             } else if let sp = walker!.step(prevLast, isLast: false, isComplete: false) {
                 committed.append(sp)
             }

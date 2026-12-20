@@ -406,24 +406,26 @@ final class MarginMarkerButton: UIControl {
         self.anchorY = anchorY
         let size = Theme.Size.marginMarker
         super.init(frame: CGRect(x: 0, y: 0, width: size, height: size))
-        backgroundColor = UIColor(Theme.Colors.surface)
+        // Sits on the paper (light in every UI mode), so it is a solid AI (Cobalt) disc with a
+        // white glyph and a thin white ring: crisp on paper and on ink, never a dark blob.
+        overrideUserInterfaceStyle = .light          // paper-relative, not UI-mode-relative
+        backgroundColor = UIColor(Theme.Colors.ai)
         layer.cornerRadius = size / 2
-        layer.borderWidth = 0.5
-        layer.borderColor = UIColor(Theme.Colors.stroke).cgColor
+        layer.borderWidth = 1
+        layer.borderColor = UIColor.white.cgColor
         layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.08
-        layer.shadowRadius = 2
-        layer.shadowOffset = CGSize(width: 0, height: 1)
+        layer.shadowOpacity = 0.12
+        layer.shadowRadius = 1.5
+        layer.shadowOffset = CGSize(width: 0, height: 0.5)
 
         let icon = UIImageView(image: UIImage(named: "FlowNib")?.withRenderingMode(.alwaysTemplate))
-        icon.tintColor = UIColor(red: 0x2F / 255, green: 0x3F / 255, blue: 0xD0 / 255, alpha: 0.75)
+        icon.tintColor = UIColor(Theme.Colors.onAi)
         icon.contentMode = .scaleAspectFit
         icon.frame = bounds.insetBy(dx: 5, dy: 5)
         icon.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         icon.isUserInteractionEnabled = false
         addSubview(icon)
 
-        alpha = 0.7
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
         isAccessibilityElement = true
         accessibilityTraits = .button
@@ -433,10 +435,11 @@ final class MarginMarkerButton: UIControl {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    /// Pencil / pointer hover: a slight lift (no fading, the marker is always fully opaque).
     @objc private func hover(_ g: UIHoverGestureRecognizer) {
         switch g.state {
-        case .began, .changed: alpha = 1
-        default: alpha = 0.7
+        case .began, .changed: layer.shadowOpacity = 0.25
+        default: layer.shadowOpacity = 0.12
         }
     }
 

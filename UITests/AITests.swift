@@ -65,6 +65,9 @@ final class AITests: XCTestCase {
         XCTAssertTrue(element("aiChip-hint").exists && element("aiChip-check").exists, "secondary actions missing")
         XCTAssertTrue(element("aiAskField").exists, "Ask field missing")
         XCTAssertTrue(element("aiTryFirstToggle").exists, "Try-first toggle missing")
+        // The tray must not move under the finger when the reading lands (fixed order, reserved row).
+        let hintFrameBefore = element("aiChip-hint").frame
+        let summarizeFrameBefore = summarize.frame
         // "I read…" pre-pass (live call #1, Haiku, free of quota). Soft: never block the flow on it.
         if !element("aiReadingRow").waitForExistence(timeout: 12) {
             let note = XCTAttachment(string: "Reading pre-pass did not arrive within 12 s.")
@@ -72,8 +75,10 @@ final class AITests: XCTestCase {
             note.lifetime = .keepAlways
             add(note)
         }
-        sleep(1) // let the staggered spring-in / re-ranking settle
+        sleep(1) // let the staggered spring-in settle
         shot("30-chips")
+        XCTAssertEqual(element("aiChip-hint").frame, hintFrameBefore, "main action moved when the reading arrived")
+        XCTAssertEqual(summarize.frame, summarizeFrameBefore, "secondary action moved when the reading arrived")
 
         // 2. Summarize → streamed answer (live call #1).
         summarize.tap()
