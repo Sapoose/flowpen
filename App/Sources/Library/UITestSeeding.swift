@@ -18,6 +18,10 @@ enum UITestSeeding {
 
         let store = LibraryStore.shared
         guard store.notebooks.isEmpty else { return }
+        if MarketingDemo.isOn {
+            MarketingDemo.seed(store)
+            return
+        }
         let sample = SamplePDF.make()
 
         // Distinguishable handouts so previews (and screenshots) differ. Oldest first.

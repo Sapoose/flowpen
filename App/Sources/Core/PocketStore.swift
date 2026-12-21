@@ -525,10 +525,11 @@ enum PocketImaging {
 extension PocketStore {
     /// Two deterministic samples drawn with CoreGraphics, written synchronously (test mode only).
     fileprivate func seedSamples() {
-        let samples: [(String, UIImage)] = [
+        var samples: [(String, UIImage)] = [
             ("Periodic table", PocketSamples.periodicTable()),
             ("Formula sheet", PocketSamples.formulaSheet())
         ]
+        if MarketingDemo.isOn { samples.insert(("Unit circle", MarketingDemo.unitCircle()), at: 1) }
         for (title, image) in samples.reversed() {
             let id = UUID()
             guard let cg = image.cgImage,

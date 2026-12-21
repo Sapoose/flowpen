@@ -62,6 +62,9 @@ jobs:
           # Pre-boot so the first UI test doesn't pay the cold-boot cost.
           xcrun simctl boot "$ID" || true
           xcrun simctl bootstatus "$ID" -b || true
+          # Clean status bar for screenshots (9:41, full battery, full signal).
+          xcrun simctl status_bar "$ID" override --time "2026-01-09T09:41:00-08:00" --batteryState charged \
+            --batteryLevel 100 --wifiMode active --wifiBars 3 || true
 
       - name: Build and UI test
         id: uitest
