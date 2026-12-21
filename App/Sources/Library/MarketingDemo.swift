@@ -22,7 +22,7 @@ enum MarketingDemo {
             store.update(n)
             if favorite { store.setFavorite(true, for: n.id) }
         }
-        let variants: [(String, String, String, String, Theme.TileColor, String, String, TimeInterval)] = [
+        let variants: [(String, String, String, String, Theme.TileColor, String, TimeInterval)] = [
             ("Cell Biology", "Membranes, organelles and transport",
              "Cells exchange matter with their surroundings through the plasma membrane. Passive transport moves molecules down a concentration gradient; active transport uses ATP to move them against it.",
              "Biology", .moss, "leaf", 700_000),
@@ -229,13 +229,13 @@ enum MarketingDemo {
         ink.setStroke()
         fence.lineWidth = 1.4
         fence.stroke()
-        let open = UIBezierPath()
-        open.move(to: CGPoint(x: box.minX, y: box.minY))
-        open.addLine(to: CGPoint(x: box.maxX, y: box.minY))
-        open.setLineDash([3, 3], count: 2, phase: 0)
+        let riverSide = UIBezierPath()
+        riverSide.move(to: CGPoint(x: box.minX, y: box.minY))
+        riverSide.addLine(to: CGPoint(x: box.maxX, y: box.minY))
+        riverSide.setLineDash([3, 3], count: 2, phase: 0)
         grey.setStroke()
-        open.lineWidth = 0.8
-        open.stroke()
+        riverSide.lineWidth = 0.8
+        riverSide.stroke()
         let italic: [NSAttributedString.Key: Any] = [
             .font: UIFont.italicSystemFont(ofSize: 11), .foregroundColor: ink]
         NSAttributedString(string: "x", attributes: italic).draw(at: CGPoint(x: box.minX - 11, y: box.midY - 7))
