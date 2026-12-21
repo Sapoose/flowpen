@@ -7,7 +7,7 @@ final class AITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app = XCUIApplication()
-        app.launchArguments = ["-uitest", "-ai-tier", "haiku"]
+        app.launchArguments = ["-uitest", "-ai-tier", "haiku", "-ai-consent", "granted"]
         app.launch()
     }
 

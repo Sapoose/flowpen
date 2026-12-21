@@ -97,6 +97,13 @@ struct AIOverlay: View {
             startTracker()
         }
         .onDisappear { tracker.stop() }
+        // Tap outside / swipe down counts as "Not now".
+        .sheet(isPresented: $controller.consentPresented, onDismiss: { controller.declineConsent() }) {
+            AIConsentSheet(allow: { controller.allowConsent() }, decline: { controller.declineConsent() })
+        }
+        .overlay(alignment: .topLeading) {
+            if TestMode.probesRequests { AIRequestProbeView() }
+        }
         .onChange(of: controller.selection) { _ in tracker.poke() }
         .onChange(of: controller.checkPins) { _ in tracker.poke() }
         .onChange(of: controller.threads) { _ in tracker.poke() }
@@ -478,7 +485,7 @@ struct AIOverlay: View {
                 // The whole 46 pt box is the field (not just the ~20 pt text line).
                 .frame(maxHeight: .infinity)
                 .accessibilityIdentifier("aiAskField")
-            AIMicButton(dictation: dictation, identifier: "aiAskMic") { askText = $0 }
+            AIMicButton(dictation: dictation, identifier: "aiAskMic", gate: controller.withConsent) { askText = $0 }
             AISendButton(enabled: !askText.trimmingCharacters(in: .whitespaces).isEmpty,
                          identifier: "aiAskSend", action: sendAsk)
                 .padding(.trailing, 6)
@@ -496,8 +503,10 @@ struct AIOverlay: View {
         let q = askText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
         dictation.stop()
-        controller.run(.custom, question: q)
-        askText = ""
+        controller.withConsent {
+            controller.run(.custom, question: q)
+            askText = ""
+        }
     }
 }
 

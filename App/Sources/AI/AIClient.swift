@@ -32,6 +32,8 @@ enum AIError: Error, Equatable {
     case unauthorized
     case server(String)
     case notConfigured
+    /// The user has not allowed sending pages to the AI (see `AIConsent`).
+    case consentRequired
 }
 
 /// One event of a streamed answer.
@@ -54,7 +56,8 @@ final class AIClient {
         cfg.timeoutIntervalForResource = 600
         cfg.waitsForConnectivity = false
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        session = URLSession(configuration: cfg)
+        session = URLSession(configuration: cfg, delegate: TestMode.probesRequests ? AIRequestProbe.shared : nil,
+                             delegateQueue: nil)
     }
 
     // MARK: Config
@@ -80,7 +83,9 @@ final class AIClient {
         return id
     }
 
+    /// Every request to the server is built here, so nothing leaves the iPad without permission.
     private func request(path: String, method: String) throws -> URLRequest {
+        guard AIConsent.isGranted else { throw AIError.consentRequired }
         guard let base = baseURL else { throw AIError.notConfigured }
         var req = URLRequest(url: base.appendingPathComponent(path))
         req.httpMethod = method

@@ -148,6 +148,12 @@ final class AIController: ObservableObject, AISelectionHandling {
         didSet { UserDefaults.standard.set(tryFirst, forKey: "aiTryFirst") }
     }
 
+    /// The AI permission sheet is showing (presented by AIOverlay).
+    @Published var consentPresented = false
+    /// What the student was doing when the sheet came up; runs after "Allow".
+    private var afterConsent: (@MainActor () -> Void)?
+    private var consentObserver: NSObjectProtocol?
+
     let speaker = AISpeaker()
     let stream = AIStreamState()
     let status = AIAnswerStatus()
@@ -210,6 +216,10 @@ final class AIController: ObservableObject, AISelectionHandling {
             self?.pathChanged(offline: offline)
         }
         monitor.start(queue: DispatchQueue(label: "flowpen.ai.path"))
+        consentObserver = NotificationCenter.default.addObserver(
+            forName: AIConsent.withdrawn, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.consentWithdrawn() }
+            }
         #if DEBUG
         let latexFailures = AIMathText.selfCheckFailures()
         if !latexFailures.isEmpty { print("AIMathText self-check failed:\n" + latexFailures.joined(separator: "\n")) }
@@ -245,9 +255,45 @@ final class AIController: ObservableObject, AISelectionHandling {
 
     deinit {
         monitor.cancel()
+        if let consentObserver { NotificationCenter.default.removeObserver(consentObserver) }
         offlineDebounceTask?.cancel()
         streamTask?.cancel()
         flushTask?.cancel()
+    }
+
+    // MARK: Permission
+
+    /// Runs `action` now if the student allowed sending pages to the AI; otherwise asks first and
+    /// runs it after "Allow". "Not now" drops it, so callers must not clear any input before this.
+    func withConsent(_ action: @escaping @MainActor () -> Void) {
+        if AIConsent.isGranted { action(); return }
+        afterConsent = action
+        consentPresented = true
+    }
+
+    func allowConsent() {
+        AIConsent.grant()
+        let action = afterConsent
+        afterConsent = nil
+        consentPresented = false
+        action?()
+        sendQueued(resetBackoff: true)
+    }
+
+    /// "Not now", or the sheet was swiped away.
+    func declineConsent() {
+        afterConsent = nil
+        consentPresented = false
+    }
+
+    /// Withdrawn in Settings, possibly over an open notebook: stop whatever is in flight.
+    private func consentWithdrawn() {
+        readingTask?.cancel()
+        readingPending = false
+        queueTask?.cancel()
+        queueRetryTask?.cancel()
+        queueRetryTask = nil
+        cancel()
     }
 
     // MARK: AISelectionHandling
@@ -283,10 +329,17 @@ final class AIController: ObservableObject, AISelectionHandling {
         reading = nil
         readingOverride = nil
         prefetched = nil
-        readingPending = selection != nil && !isOffline
-        readingRowReserved = readingPending
         let storedTryFirst = UserDefaults.standard.bool(forKey: "aiTryFirst")
         if storedTryFirst != tryFirst { tryFirst = storedTryFirst }
+        guard AIConsent.isGranted else {
+            // Ask first. "Not now" leaves the circle and the tray, without the "I read" row.
+            readingPending = false
+            readingRowReserved = false
+            withConsent { [weak self] in self?.prepareSelection() }
+            return
+        }
+        readingPending = selection != nil && !isOffline
+        readingRowReserved = readingPending
         guard let sel = selection else { return }
         Task { [weak self] in await self?.refreshQuota() }
         readingTask = Task { [weak self, weak provider] in
@@ -386,6 +439,10 @@ final class AIController: ObservableObject, AISelectionHandling {
 
     /// Starts a new thread on the current selection.
     func run(_ action: AIQuickAction, question: String? = nil, tier: String? = nil) {
+        guard AIConsent.isGranted else {
+            withConsent { [weak self] in self?.run(action, question: question, tier: tier) }
+            return
+        }
         guard let sel = selection, let provider else { return }
         readingTask?.cancel()
         cancelStream()
@@ -450,6 +507,10 @@ final class AIController: ObservableObject, AISelectionHandling {
 
     /// Sends a follow-up question on the open thread.
     func sendFollowup(_ text: String, display: String? = nil) {
+        guard AIConsent.isGranted else {
+            withConsent { [weak self] in self?.sendFollowup(text, display: display) }
+            return
+        }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, var t = thread, !isStreaming else { return }
         speaker.stop()
@@ -504,6 +565,12 @@ final class AIController: ObservableObject, AISelectionHandling {
 
     /// Sends a drawn reply (JPEG, white background) plus optional typed text as a follow-up turn.
     func sendDrawing(jpeg: Data, thumbnail: String?, text: String, context: String? = nil) {
+        guard AIConsent.isGranted else {
+            withConsent { [weak self] in
+                self?.sendDrawing(jpeg: jpeg, thumbnail: thumbnail, text: text, context: context)
+            }
+            return
+        }
         guard var t = thread, !isStreaming else { return }
         speaker.stop()
         if case .failed = phase, t.messages.last?.role == .user { t.messages.removeLast() }
@@ -595,6 +662,7 @@ final class AIController: ObservableObject, AISelectionHandling {
     /// Second opinion ("Stronger solve"): asks the other model the same question and KEEPS the
     /// first answer, so both can be compared side by side.
     func strongerSolve() {
+        guard AIConsent.isGranted else { withConsent { [weak self] in self?.strongerSolve() }; return }
         guard let t = thread, !isStreaming, !hasSecondOpinion,
               t.messages.last?.role == .assistant,
               let lastUser = t.messages.last(where: { $0.role == .user }) else { return }
@@ -629,6 +697,7 @@ final class AIController: ObservableObject, AISelectionHandling {
     }
 
     func resume() {
+        guard AIConsent.isGranted else { withConsent { [weak self] in self?.resume() }; return }
         guard canResume, thread != nil else { return }
         pendingResumePrefix = liveText
         phase = .streaming
@@ -637,6 +706,7 @@ final class AIController: ObservableObject, AISelectionHandling {
     }
 
     func retry() {
+        guard AIConsent.isGranted else { withConsent { [weak self] in self?.retry() }; return }
         guard let t = thread, t.messages.last?.role == .user else { return }
         if images[t.id] == nil && t.cropFile == nil {
             // Images never got made (e.g. a failed render): start the thread over.
@@ -800,6 +870,7 @@ final class AIController: ObservableObject, AISelectionHandling {
 
     /// Cancels everything and drops the provider. Called by the editor on disappear.
     func teardown() {
+        declineConsent()
         cancelStream()
         queueTask?.cancel()
         queueTask = nil
@@ -895,7 +966,7 @@ final class AIController: ObservableObject, AISelectionHandling {
                 fail(.quota(q))
             case .unauthorized: fail(.unauthorized)
             case .notConfigured: fail(.notConfigured)
-            case .server: fail(.server)
+            case .server, .consentRequired: fail(.server)
             }
         } catch {
             if Task.isCancelled { return }
@@ -1154,7 +1225,7 @@ final class AIController: ObservableObject, AISelectionHandling {
             queueRetryTask?.cancel()
             queueRetryTask = nil
         }
-        guard queueTask == nil, !isOffline else { return }
+        guard queueTask == nil, !isOffline, AIConsent.isGranted else { return }
         queueTask = Task { [weak self] in
             var failed = false
             while let self, !self.isOffline, !Task.isCancelled,
@@ -1168,7 +1239,7 @@ final class AIController: ObservableObject, AISelectionHandling {
             }
             guard let self else { return }
             self.queueTask = nil
-            if failed { self.scheduleQueueRetry() }
+            if failed && !Task.isCancelled { self.scheduleQueueRetry() }
         }
     }
 
@@ -1243,6 +1314,8 @@ final class AIController: ObservableObject, AISelectionHandling {
             // Offline, worker down, captive portal, quota: stays queued; retried with backoff.
             return false
         }
+        // Cancelled (permission withdrawn): the stream just ends, so keep the question queued.
+        guard !Task.isCancelled else { return false }
         let (clean, suggestions) = AIAnswerText.extractFollowups(text)
         // Merge into the current copy: keeps notes/edits made meanwhile; dropped if deleted.
         let kept = mergeThread(id) { cur in

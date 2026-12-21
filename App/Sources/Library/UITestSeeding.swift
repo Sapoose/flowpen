@@ -15,6 +15,9 @@ enum UITestSeeding {
         ["extraFolders", "librarySort", "libraryLayout", "folderColors", "lastImportDest",
          "defaultPaper", "defaultPageSize", "libraryCoverStyle"].forEach { d.removeObject(forKey: $0) }
         d.set(true, forKey: "librarySidebarOpen")
+        if TestMode.aiConsent != "keep" {
+            d.set(TestMode.aiConsent == "granted" ? AIConsent.currentVersion : 0, forKey: AIConsent.storageKey)
+        }
 
         let store = LibraryStore.shared
         guard store.notebooks.isEmpty else { return }

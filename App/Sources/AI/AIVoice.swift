@@ -220,11 +220,13 @@ final class AIDictation: ObservableObject {
 struct AIMicButton: View {
     @ObservedObject var dictation: AIDictation
     var identifier: String = "aiMicButton"
+    /// Asks for the AI permission before listening.
+    var gate: @MainActor (@escaping @MainActor () -> Void) -> Void = { $0() }
     var onText: (String) -> Void
 
     var body: some View {
         Button {
-            dictation.toggle(onUpdate: onText)
+            if dictation.isRecording { dictation.stop() } else { gate { dictation.start(onUpdate: onText) } }
         } label: {
             ZStack {
                 if dictation.isRecording {

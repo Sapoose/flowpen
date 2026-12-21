@@ -16,7 +16,7 @@ final class MarketingShots: XCTestCase {
 
     private func launch(_ extra: [String] = []) {
         app = XCUIApplication()
-        app.launchArguments = ["-uitest", "-marketing",
+        app.launchArguments = ["-uitest", "-marketing", "-ai-consent", "granted",
                                "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
                                "-appearance", "light", "-modelTier", "sonnet",
                                "-aiTryFirst", "NO"] + extra

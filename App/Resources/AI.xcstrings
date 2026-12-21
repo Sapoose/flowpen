@@ -61,6 +61,26 @@
         }
       }
     },
+    "AI can be wrong. Check an answer before you rely on it.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI yanılabilir. Bir cevaba güvenmeden önce kontrol et."
+          }
+        }
+      }
+    },
+    "AI can be wrong. Check important answers.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI yanılabilir. Önemli cevapları kontrol et."
+          }
+        }
+      }
+    },
     "AI isn't available in this build.": {
       "localizations": {
         "tr": {
@@ -87,6 +107,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tümü"
+          }
+        }
+      }
+    },
+    "Allow": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İzin ver"
+          }
+        }
+      }
+    },
+    "Allowed": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İzin verildi"
           }
         }
       }
@@ -227,6 +267,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Çözümümü kontrol et"
+          }
+        }
+      }
+    },
+    "Check the answers": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cevapları kontrol et"
           }
         }
       }
@@ -621,6 +671,16 @@
         }
       }
     },
+    "If you withdraw it, nothing more is sent and FlowPen asks again before the next AI request.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geri çekersen artık hiçbir şey gönderilmez; FlowPen bir sonraki AI isteğinden önce yeniden sorar."
+          }
+        }
+      }
+    },
     "It says": {
       "localizations": {
         "tr": {
@@ -771,6 +831,46 @@
         }
       }
     },
+    "None of this is used for ads.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bunların hiçbiri reklam için kullanılmaz."
+          }
+        }
+      }
+    },
+    "Not allowed": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İzin yok"
+          }
+        }
+      }
+    },
+    "Not for ads": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reklam için değil"
+          }
+        }
+      }
+    },
+    "Not now": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Şimdi değil"
+          }
+        }
+      }
+    },
     "Note": {
       "localizations": {
         "tr": {
@@ -787,6 +887,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sayfaya not"
+          }
+        }
+      }
+    },
+    "Nothing is sent. FlowPen asks before the next AI request.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hiçbir şey gönderilmiyor. FlowPen bir sonraki AI isteğinden önce sorar."
           }
         }
       }
@@ -841,6 +951,16 @@
         }
       }
     },
+    "Our server at Cloudflare, which doesn’t store your pages or questions, passes them to Anthropic, the US company that makes Claude. Claude writes the answer.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloudflare’deki sunucumuz, sayfalarını ve sorularını saklamadan Claude’u geliştiren ABD şirketi Anthropic’e iletir. Cevabı Claude yazar."
+          }
+        }
+      }
+    },
     "P. %lld · %@": {
       "localizations": {
         "tr": {
@@ -871,6 +991,16 @@
         }
       }
     },
+    "Permission": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İzin"
+          }
+        }
+      }
+    },
     "Picks the right model for each action": {
       "localizations": {
         "tr": {
@@ -891,6 +1021,16 @@
         }
       }
     },
+    "Privacy policy": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gizlilik metni"
+          }
+        }
+      }
+    },
     "Questions": {
       "localizations": {
         "tr": {
@@ -907,6 +1047,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sırada — bağlanınca gönderilecek"
+          }
+        }
+      }
+    },
+    "Read the privacy policy": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gizlilik metnini oku"
           }
         }
       }
@@ -1057,6 +1207,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Çizimi gönder"
+          }
+        }
+      }
+    },
+    "Send your pages to the AI?": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sayfaların AI’a gönderilsin mi?"
+          }
+        }
+      }
+    },
+    "Sending pages to the AI": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sayfaları AI’a gönderme"
           }
         }
       }
@@ -1261,6 +1431,16 @@
         }
       }
     },
+    "The part you circle, an image of the whole page around it, text from the page, the notebook’s name and page number, and the questions you type, draw or dictate. A random device ID counts your daily questions.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Daire içine aldığın bölüm, bulunduğu sayfanın tamamının görüntüsü, sayfadaki metin, defterin adı ve sayfa numarası ile yazdığın, çizdiğin ya da sesle yazdırdığın sorular. Günlük soru sayını rastgele bir cihaz kimliğiyle tutarız."
+          }
+        }
+      }
+    },
     "Thinking…": {
       "localizations": {
         "tr": {
@@ -1287,6 +1467,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bu sayfa"
+          }
+        }
+      }
+    },
+    "To answer, FlowPen sends part of your notebook over the internet each time you circle something or ask.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FlowPen cevap verebilmek için, bir yeri daire içine aldığında ya da soru sorduğunda defterinin bir bölümünü internet üzerinden gönderir."
           }
         }
       }
@@ -1391,6 +1581,16 @@
         }
       }
     },
+    "What is sent": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ne gönderilir"
+          }
+        }
+      }
+    },
     "What should I do with this selection?": {
       "localizations": {
         "tr": {
@@ -1401,12 +1601,42 @@
         }
       }
     },
+    "What you circle, its page and your questions go to our server at Cloudflare, then to Anthropic, which makes Claude.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Daire içine aldığın yer, sayfası ve soruların önce Cloudflare’deki sunucumuza, sonra Claude’u geliştiren Anthropic’e gider."
+          }
+        }
+      }
+    },
+    "Who gets it": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kime gider"
+          }
+        }
+      }
+    },
     "Why?": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Neden?"
+          }
+        }
+      }
+    },
+    "Withdraw permission": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İzni geri çek"
           }
         }
       }
@@ -1497,6 +1727,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sorduğun"
+          }
+        }
+      }
+    },
+    "You can withdraw permission in Settings › AI Tutor.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İznini Ayarlar › AI Öğretmen bölümünden geri çekebilirsin."
           }
         }
       }

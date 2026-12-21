@@ -216,7 +216,7 @@ struct AIAnswerContainer: View {
         let bottom = anchor == .bottom
         let origin = cardOrigin
         return AIAnswerContent(controller: controller, presentation: .card,
-                               maxBodyHeight: cardMaxHeight - 190,
+                               maxBodyHeight: cardMaxHeight - 214,
                                headerDrag: { cardDrag = $0 },
                                headerDragEnded: { _, _ in
                                    let end = cardOrigin
@@ -313,9 +313,11 @@ struct AIAnswerContent: View {
                              minHeight: presentation == .card ? (drawing ? 360 : 120) : 0)
                 if drawing {
                     AIDrawPad(context: drawContext, onCancel: closeDrawPad, onSend: { jpeg, thumb in
-                        controller.sendDrawing(jpeg: jpeg, thumbnail: thumb, text: followupText, context: drawContext)
-                        followupText = ""
-                        closeDrawPad()
+                        controller.withConsent {
+                            controller.sendDrawing(jpeg: jpeg, thumbnail: thumb, text: followupText, context: drawContext)
+                            followupText = ""
+                            closeDrawPad()
+                        }
                     })
                     .frame(maxWidth: .infinity)
                     .frame(height: presentation == .card ? 360 : nil)
@@ -595,6 +597,14 @@ struct AIAnswerContent: View {
             if !drawing {
                 if let q = controller.pendingQuote { quoteChip(q) }
                 inputField
+                if status.phase == .done {
+                    Text(AIL.a("AI can be wrong. Check important answers."))
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("aiCaution")
+                }
             }
         }
         .padding(.horizontal, 16)
@@ -748,7 +758,7 @@ struct AIAnswerContent: View {
             .disabled(status.phase != .done)
             .accessibilityLabel(AIL.a("Write/draw"))
             .accessibilityIdentifier("aiDrawButton")
-            AIMicButton(dictation: dictation, identifier: "aiFollowupMic") { followupText = $0 }
+            AIMicButton(dictation: dictation, identifier: "aiFollowupMic", gate: controller.withConsent) { followupText = $0 }
             AISendButton(enabled: canSend, identifier: "aiFollowupSend", action: send)
                 .padding(.trailing, 6)
         }
@@ -775,8 +785,10 @@ struct AIAnswerContent: View {
     private func send() {
         guard canSend else { return }
         dictation.stop()
-        controller.sendTyped(followupText)
-        followupText = ""
+        controller.withConsent {
+            controller.sendTyped(followupText)
+            followupText = ""
+        }
     }
 }
 

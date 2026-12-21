@@ -249,12 +249,14 @@ Visual: inserted below the touched line, the page splits — content below slide
 
 **Settings sheet** (`.medium`/`.large`, `Form`, `.insetGrouped`, section backgrounds `surface`, separators `rule`; section headers in `eyebrow`):
 - AI: **Model** picker (`.menu`): Auto (default, `wand.and.stars`), Haiku "Hızlı / Fast", Sonnet "Dengeli / Balanced", Opus "En güçlü / Most capable". **Varsayılan cevap görünümü / Default answer view**: segmented Panel·Sayfa altı | Kart (portrait: Sheet | Card; landscape: Panel | Card). **Daily quota**: row with `number` "34 / 50", below a 4 pt bar (radius 1, track `surfaceSunken`, fill `accent`; ≥ 80% `warning`; 100% `danger`), caption "Gece yarısı sıfırlanır / Resets at midnight".
+- AI permission (own section below AI): state "İzin verildi / Allowed", "İzni geri çek / Withdraw permission" (`danger`), privacy link.
 - Kalem / Pencil: toggle "Silgiden sonra kaleme dön / Return to pen after eraser"; toggle "Yalnızca Pencil ile çiz / Draw with Pencil only" (finger scrolls).
 - Görünüm: toolbar dock picker (Top/Left/Right).
 - About: version.
 
 **States** (all use a shared `StatusBanner`: radius 10, height 36, `.floatingChrome(radius: 10)`, leading 3 pt status-colour bar inside the left edge, icon + `footnote` text + optional text action, top-center 12 below the top bar, slides down `smooth`, auto-hide 4 s unless persistent):
 - **Offline**: `wifi.slash` `warning` — "Çevrimdışı — çizim ve notlar çalışır, AI bağlanınca gelir." / "Offline — drawing works; AI returns when you're back." Persistent while offline. AI tools render at 50% opacity; tapping them shakes the banner (3 × 6 pt) + warning haptic.
+- **AI permission** (`AIConsentSheet`): system sheet before the first AI request, never before note-taking. AI stamp, `title`, four ruled rows (what, who, ads, accuracy), privacy link; "Şimdi değil / Not now" (outlined) and "İzin ver / Allow" (`ai` fill) at equal size. "Not now" keeps the circle and any typed or drawn input. The rule itself is enforced in `AIClient.request`; raise `AIConsent.currentVersion` when the text changes in substance.
 - **Quota exceeded**: in the answer surface instead of the body: `hourglass` 28 `warning`, title `serifHeadline` "Bugünlük AI hakkın doldu" / "You've used today's AI questions", body with reset time, buttons: "Planları gör / See plans" (primary `accent` button) + "Tamam / OK" (1 pt `rule` outlined). Quota ≥ 90%: 6×6 `warning` square on the AI tool group.
 - **Error** (network/server): inline in the answer under a 1 pt `rule`: `exclamationmark.triangle` `danger`, "Bir şeyler ters gitti." / "Something went wrong." + "Tekrar dene / Retry" (`arrow.clockwise`, outlined button) — partial streamed text is kept above, dimmed to 60%.
 - **Import failure** (library): alert "Bu PDF açılamadı" / "Couldn't open this PDF" with reason.

@@ -11,6 +11,8 @@ final class AppSettings: ObservableObject {
     /// Editor top chrome: one solid bar (default) or the slim floating row.
     enum EditorChromeStyle: String, CaseIterable, Identifiable { case bar, floating; var id: String { rawValue } }
 
+    /// Version of the AI permission text the user allowed (0 = not allowed). See `AIConsent`.
+    @AppStorage(AIConsent.storageKey) var aiConsentVersion = 0 { willSet { objectWillChange.send() } }
     @AppStorage("modelTier") var modelTierRaw = ModelTier.auto.rawValue { willSet { objectWillChange.send() } }
     @AppStorage("answerMode") var answerModeRaw = AnswerMode.panel.rawValue { willSet { objectWillChange.send() } }
     @AppStorage("toolbarDock") var toolbarDockRaw = ToolbarDock.top.rawValue { willSet { objectWillChange.send() } }
@@ -50,4 +52,13 @@ enum TestMode {
         guard let i = args.firstIndex(of: "-ai-tier"), i + 1 < args.count else { return nil }
         return args[i + 1]
     }
+    /// `-ai-consent granted|keep`: start with the AI permission given, or keep the stored answer.
+    /// Without it, `-uitest` starts as a new user who was never asked.
+    static var aiConsent: String? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-ai-consent"), i + 1 < args.count else { return nil }
+        return args[i + 1]
+    }
+    /// `-ai-request-probe`: count the network requests really created, for the permission tests.
+    static var probesRequests: Bool { isUITest && ProcessInfo.processInfo.arguments.contains("-ai-request-probe") }
 }

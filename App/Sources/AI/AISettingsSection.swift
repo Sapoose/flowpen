@@ -78,7 +78,56 @@ struct AISettingsSection: View {
         } footer: {
             Text(AIL.t("Panel docks to the side in landscape and to the bottom in portrait."))
         }
-        .task { await loadQuota() }
+        .task(id: allowed) { await loadQuota() }
+
+        consentSection
+    }
+
+    private var allowed: Bool { settings.aiConsentVersion == AIConsent.currentVersion }
+
+    private var consentSection: some View {
+        Section {
+            Label {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(AIL.t("Sending pages to the AI"))
+                        Text(AIL.t("What you circle, its page and your questions go to our server at Cloudflare, then to Anthropic, which makes Claude."))
+                            .font(Theme.Font.footnote)
+                            .foregroundStyle(Theme.Colors.textSecondary)
+                    }
+                    Spacer(minLength: 8)
+                    Text(allowed ? AIL.t("Allowed") : AIL.t("Not allowed"))
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                        .fixedSize()
+                        .accessibilityIdentifier("aiConsentState")
+                }
+            } icon: {
+                Image(systemName: "hand.raised")
+            }
+
+            if allowed {
+                Button(role: .destructive) { AIConsent.withdraw() } label: {
+                    Text(AIL.t("Withdraw permission")).foregroundStyle(Theme.Colors.danger)
+                }
+                .accessibilityIdentifier("aiConsentWithdraw")
+            }
+
+            Link(destination: AIConsent.privacyURL) {
+                HStack {
+                    Text(AIL.t("Privacy policy"))
+                    Spacer()
+                    Image(systemName: "arrow.up.right").font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.Colors.textTertiary)
+                }
+                .foregroundStyle(Theme.Colors.textPrimary)
+            }
+            .accessibilityIdentifier("aiPrivacyLink")
+        } header: {
+            Text(AIL.t("Permission"))
+        } footer: {
+            Text(allowed ? AIL.t("If you withdraw it, nothing more is sent and FlowPen asks again before the next AI request.")
+                         : AIL.t("Nothing is sent. FlowPen asks before the next AI request."))
+        }
     }
 
     private var quotaRow: some View {
@@ -123,6 +172,8 @@ struct AISettingsSection: View {
     }
 
     private func loadQuota() async {
+        // The counter lives on the server: without permission there is nothing to ask it.
+        guard allowed else { quota = nil; quotaFailed = false; return }
         do {
             quota = try await AIClient.shared.fetchQuota()
             quotaFailed = false
