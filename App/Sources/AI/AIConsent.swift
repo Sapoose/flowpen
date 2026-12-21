@@ -44,9 +44,7 @@ struct AIConsentSheet: View {
                     row(AIL.t("What is sent"),
                         AIL.t("The part you circle, an image of the whole page around it, text from the page, the notebook’s name and page number, and the questions you type, draw or dictate. A random device ID counts your daily questions."))
                     row(AIL.t("Who gets it"),
-                        AIL.t("Our server at Cloudflare, which doesn’t store your pages or questions, passes them to Anthropic, the US company that makes Claude. Claude writes the answer."))
-                    row(AIL.t("Not for ads"),
-                        AIL.t("None of this is used for ads."))
+                        AIL.t("Our server at Cloudflare, which doesn’t store your pages or questions, passes them to Anthropic, the US company that makes Claude. Claude writes the answer. None of this is used for ads."))
                     row(AIL.t("Check the answers"),
                         AIL.t("AI can be wrong. Check an answer before you rely on it."))
                     AIHairline()

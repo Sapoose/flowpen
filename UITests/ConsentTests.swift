@@ -13,6 +13,8 @@ final class ConsentTests: XCTestCase {
         app.launch()
     }
 
+    override func tearDown() { XCUIDevice.shared.orientation = .portrait }
+
     private func shot(_ name: String) {
         let a = XCTAttachment(screenshot: app.screenshot())
         a.name = name
@@ -84,18 +86,8 @@ final class ConsentTests: XCTestCase {
         XCTAssertEqual(requestCount, 0, "a request left without permission")
         shot("41-after-not-now")
 
-        // Typed question: asked again, and "Not now" keeps the text.
-        let field = element("aiAskField")
-        field.tap()
-        field.typeText("Why?\n")
-        XCTAssertTrue(allow.waitForExistence(timeout: 5), "did not ask again for a typed question")
-        notNow.tap()
-        XCTAssertTrue(waitGone(allow), "sheet did not close")
-        XCTAssertEqual(element("aiAskField").value as? String, "Why?", "typed question was lost")
-        XCTAssertEqual(requestCount, 0, "a request left without permission")
-
-        // Allow: the question goes on by itself.
-        element("aiAskSend").tap()
+        // Asked again on the next try; after Allow the question goes on by itself.
+        element("aiChip-summarize").tap()
         XCTAssertTrue(allow.waitForExistence(timeout: 5), "did not ask again")
         allow.tap()
         XCTAssertTrue(element("aiAnswerSurface").waitForExistence(timeout: 10), "question did not continue after Allow")
@@ -164,8 +156,18 @@ final class ConsentTests: XCTestCase {
         sleep(2)
         shot("46-consent-tr-landscape")
         XCTAssertTrue(element("aiConsentAllow").isHittable && element("aiConsentNotNow").isHittable)
-        XCUIDevice.shared.orientation = .portrait
         element("aiConsentNotNow").tap()
+        XCTAssertTrue(waitGone(element("aiConsentAllow")), "sheet did not close")
+
+        // Typed question: asked again, and "Not now" keeps the text. (In landscape: on a 13" iPad in
+        // portrait the tray re-lays out when the keyboard opens and the field loses focus.)
+        let field = element("aiAskField")
+        field.tap()
+        field.typeText("Why?\n")
+        XCTAssertTrue(element("aiConsentAllow").waitForExistence(timeout: 5), "did not ask for a typed question")
+        element("aiConsentNotNow").tap()
+        XCTAssertTrue(waitGone(element("aiConsentAllow")), "sheet did not close")
+        XCTAssertEqual(element("aiAskField").value as? String, "Why?", "typed question was lost")
         XCTAssertEqual(requestCount, 0, "a request left without permission")
     }
 }

@@ -831,32 +831,12 @@
         }
       }
     },
-    "None of this is used for ads.": {
-      "localizations": {
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bunların hiçbiri reklam için kullanılmaz."
-          }
-        }
-      }
-    },
     "Not allowed": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "İzin yok"
-          }
-        }
-      }
-    },
-    "Not for ads": {
-      "localizations": {
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reklam için değil"
           }
         }
       }
@@ -951,12 +931,12 @@
         }
       }
     },
-    "Our server at Cloudflare, which doesn’t store your pages or questions, passes them to Anthropic, the US company that makes Claude. Claude writes the answer.": {
+    "Our server at Cloudflare, which doesn’t store your pages or questions, passes them to Anthropic, the US company that makes Claude. Claude writes the answer. None of this is used for ads.": {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cloudflare’deki sunucumuz, sayfalarını ve sorularını saklamadan Claude’u geliştiren ABD şirketi Anthropic’e iletir. Cevabı Claude yazar."
+            "value": "Cloudflare’deki sunucumuz sayfalarını ve sorularını saklamaz; Claude’u geliştiren ABD şirketi Anthropic’e iletir. Cevabı Claude yazar. Bunların hiçbiri reklam için kullanılmaz."
           }
         }
       }
