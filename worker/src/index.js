@@ -28,6 +28,10 @@ const ROUTES = {
 const READ_DAILY_LIMIT = 400;
 const RESUME_DAILY_LIMIT = 40;
 
+// The device id comes from the caller, so per-device quotas alone don't bound the Anthropic bill:
+// a new id is a new quota. This caps all devices together per UTC day (best effort, KV lags a bit).
+const GLOBAL_DAILY_LIMIT = 1500;
+
 const MODE_INSTRUCTIONS = {
   solve: "Solve the selected problem step by step. Number the steps, keep each step short, and finish with a clearly marked final answer. If it is multiple choice, name the correct option and check it against the choices.",
   hint: "Do NOT give the full solution or the final answer. Give one or two short hints that point the student to the key idea or first step, so they can continue on their own.",
@@ -89,6 +93,20 @@ async function writeQuota(env, device, q) {
   await env.QUOTA.put(`q:${device}:${today()}`, JSON.stringify(q), { expirationTtl: 60 * 60 * 48 });
 }
 
+/** Counts this request against the shared daily cap. False = the cap is reached. */
+async function takeGlobal(env) {
+  const cap = parseInt(env.GLOBAL_DAILY_LIMIT || "", 10) || GLOBAL_DAILY_LIMIT;
+  const key = `g:${today()}`;
+  const used = parseInt((await env.QUOTA.get(key)) || "0", 10) || 0;
+  if (used >= cap) return false;
+  try {
+    await env.QUOTA.put(key, String(used + 1), { expirationTtl: 60 * 60 * 48 });
+  } catch {
+    // KV takes one write a second per key; a missed count must not fail the student's request.
+  }
+  return true;
+}
+
 function limits(env) {
   return { total: parseInt(env.DAILY_LIMIT || "150", 10), opus: parseInt(env.OPUS_DAILY_LIMIT || "20", 10) };
 }
@@ -124,6 +142,10 @@ export default {
 
     const lim = limits(env);
     const q = await readQuota(env, device);
+    if (env.ASK_RL) {
+      const { success } = await env.ASK_RL.limit({ key: request.headers.get("cf-connecting-ip") || "local" });
+      if (!success) return json({ error: "Too many requests. Try again in a minute." }, 503);
+    }
     // Reading pre-passes and resumes of a dropped stream don't use the student's daily questions.
     const free = mode === "read" ? "reads" : body.resume === true ? "resumes" : null;
     if (mode === "read") tier = "haiku";
@@ -141,6 +163,7 @@ export default {
       q.total += 1;
       if (tier === "opus") q.opus += 1;
     }
+    if (!(await takeGlobal(env))) return json({ error: "FlowPen is very busy today. Try again tomorrow." }, 503);
     await writeQuota(env, device, q);
 
     const model = MODELS[tier];

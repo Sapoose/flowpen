@@ -10,3 +10,10 @@ id = "91e7fa5691874434b73c42fa386aed84"
 [vars]
 DAILY_LIMIT = "150"
 OPUS_DAILY_LIMIT = "20"
+GLOBAL_DAILY_LIMIT = "1500"
+
+# per-IP brake on /v1/ask (Cloudflare's own limiter)
+[[ratelimits]]
+name = "ASK_RL"
+namespace_id = "1002"
+simple = { limit = 40, period = 60 }
