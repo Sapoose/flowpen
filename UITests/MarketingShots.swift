@@ -50,9 +50,23 @@ final class MarketingShots: XCTestCase {
         sleep(2)
     }
 
+    /// Waits for the answer (Copy appears when done). On a server error, waits and taps Retry.
     private func waitForAnswer(_ name: String, timeout: TimeInterval = 150) -> Bool {
         let copy = element("aiCopyButton")
-        if copy.waitForExistence(timeout: timeout) { return true }
+        for attempt in 0..<3 {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                if copy.exists { return true }
+                if element("aiErrorState").exists { break }
+                RunLoop.current.run(until: Date().addingTimeInterval(1))
+            }
+            if copy.exists { return true }
+            let retry = element("aiRetryButton")
+            guard retry.exists, attempt < 2 else { break }
+            note("retry-\(name)-\(attempt)", "AI error, retrying")
+            sleep(30)
+            retry.tap()
+        }
         shot("x-\(name)-timeout")
         return false
     }
@@ -60,7 +74,7 @@ final class MarketingShots: XCTestCase {
     /// Let the web view lay out KaTeX before capturing.
     private func settleAnswer() {
         _ = app.webViews.firstMatch.staticTexts.firstMatch.waitForExistence(timeout: 8)
-        sleep(3)
+        sleep(4)
     }
 
     // MARK: Page geometry (fit-to-width portrait page; calibrated on the 13" iPad)
@@ -78,7 +92,7 @@ final class MarketingShots: XCTestCase {
         return (w - 2 * w * 0.0921) / 595.2
     }
 
-    private static let pageTop: CGFloat = 75
+    private static let pageTop: CGFloat = 112.5
 
     // MARK: Touch synthesis (curved paths; XCUICoordinate can only drag straight lines)
 
@@ -154,6 +168,7 @@ final class MarketingShots: XCTestCase {
         for s in strokes {
             guard let rec = makeRecord([s], dt: dt) else { Self.synthWorks = false; return false }
             if !synthesize(rec) { Self.synthWorks = false; return false }
+            usleep(120_000)
         }
         Self.synthWorks = true
         return true
@@ -167,13 +182,13 @@ final class MarketingShots: XCTestCase {
         let a = r.width / 2 * 1.19, b = r.height / 2 * 1.19
         var pts: [CGPoint] = []
         let n = 110
-        let start = Double.pi * 0.92
+        let start = Double.pi * 0.80
         for i in 0...n {
-            let th = start - Double(i) / Double(n) * (2 * Double.pi + 0.45)   // clockwise on screen
+            let th = start - Double(i) / Double(n) * (2 * Double.pi + 0.10)   // clockwise on screen
             let ct = cos(th), st = sin(th)
             let ex = (ct < 0 ? -1.0 : 1.0) * pow(abs(ct), 0.5)
             let ey = (st < 0 ? -1.0 : 1.0) * pow(abs(st), 0.5)
-            let wobble = 1 + 0.018 * sin(Double(i) * 0.21) + 0.012 * Double(i) / Double(n)
+            let wobble = 1 + 0.014 * sin(Double(i) * 0.19) - 0.02 * Double(i) / Double(n)
             pts.append(CGPoint(x: c.x + CGFloat(ex * wobble) * a, y: c.y - CGFloat(ey * wobble) * b))
         }
         return pts
@@ -233,13 +248,20 @@ final class MarketingShots: XCTestCase {
     }
 
     /// Hero: circled word problem → step-by-step answer (Sonnet) → second opinion (Opus) → note.
-    func test02_AnswerSecondOpinionNote() throws {
+    func test03_AnswerSecondOpinionNote() throws {
         openWorksheet()
         guard openTray(pageRect: problem1) else { return }
         shot("lasso-presets-problem")
         element("aiChip-solve").tap()
         guard waitForAnswer("editor-answer") else { return }
         settleAnswer()
+        shot("editor-answer-top")
+        // Scroll the answer to its end (final answer in bold) and drop the "New" pill.
+        let web = app.webViews.firstMatch
+        if web.exists {
+            web.swipeUp(velocity: .slow)
+            sleep(2)
+        }
         shot("editor-answer")
 
         let second = element("aiStrongerButton")
@@ -280,7 +302,7 @@ final class MarketingShots: XCTestCase {
     }
 
     /// Check my work: handwritten integral with a wrong antiderivative (4x² instead of 2x²).
-    func test03_CheckMyWork() throws {
+    func test02_CheckMyWork() throws {
         openWorksheet()
         guard openTray(pageRect: problem2) else { return }
         shot("lasso-presets")
@@ -354,9 +376,15 @@ final class MarketingShots: XCTestCase {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.03)).tap()
             sleep(1)
         }
+        element("tool-pen").tap()
+        if element("penColor-1").waitForExistence(timeout: 2) {
+            element("penColor-1").tap()
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.03)).tap()
+            sleep(1)
+        }
         let origin = pagePoint(84, 283 + 44)
-        draw(strokes(Self.space, origin: origin, scale: pageScale))
-        sleep(2)
+        draw(strokes(Self.space, origin: origin, scale: pageScale), dt: 0.016)
+        sleep(5)
         shot("insert-space")
         // Long-press inside the space shows its menu (paper / remove) for an alternative capture.
         element("tool-hand").tap()
@@ -371,8 +399,10 @@ final class MarketingShots: XCTestCase {
         openWorksheet()
         let button = element("pocketButton")
         guard button.waitForExistence(timeout: 5) else { shot("x-no-pocket"); return }
-        button.tap()
-        guard element("pocketDrawer").waitForExistence(timeout: 5) else { shot("x-no-drawer"); return }
+        sleep(1)
+        button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        sleep(3)
+        guard element("pocketItem-Formula sheet").waitForExistence(timeout: 15) else { shot("x-no-drawer"); return }
         sleep(1)
         for title in ["Unit circle", "Formula sheet"] {
             let cell = element("pocketItem-\(title)")

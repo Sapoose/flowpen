@@ -160,7 +160,7 @@ enum MarketingDemo {
 
         // 3. Tangent line.
         number(3, 448)
-        text("Find the equation of the tangent line to the curve y = x² − 3x + 2 at the point where x = 3.", 76, 448)
+        text("Find the equation of the tangent line to y = x² − 3x + 2 at the point where x = 3.", 76, 448)
 
         // 4. Critical points.
         number(4, 642)
