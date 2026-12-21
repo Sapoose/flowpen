@@ -2,7 +2,6 @@ import UIKit
 
 /// `-uitest -marketing`: a realistic demo library for the marketing screenshots
 /// (UITests/MarketingShots.swift). Never active for real users (needs `-uitest`).
-@MainActor
 enum MarketingDemo {
     static var isOn: Bool { TestMode.isUITest && ProcessInfo.processInfo.arguments.contains("-marketing") }
 
@@ -12,6 +11,7 @@ enum MarketingDemo {
 
     // MARK: Library
 
+    @MainActor
     static func seed(_ store: LibraryStore) {
         let now = Date()
         func stamp(_ nb: Notebook, color: Theme.TileColor, symbol: String, ago: TimeInterval, favorite: Bool = false) {
@@ -59,6 +59,7 @@ enum MarketingDemo {
     }
 
     /// The student's handwriting on page 1 (see MarketingInk.swift), written as `.ink` files.
+    @MainActor
     private static func writeInk(for id: UUID, store: LibraryStore) {
         guard let src = PDFDocumentLoader.pageCount(store.pdfURL(for: id)), src > 0 else { return }
         let meta = NotebookMeta(pages: (0..<src).map { PageRef(id: UUID(), kind: .pdf(index: $0, crop: nil)) },
